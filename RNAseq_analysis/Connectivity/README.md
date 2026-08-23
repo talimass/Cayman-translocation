@@ -1,4 +1,4 @@
-## Fixation index (Fst) estimation by RNA-seq SNPs analysis of _P. astreoides_ samples 
+## Relatedness and fixation index (Fst) estimation by RNA-seq SNPs analysis of _P. astreoides_ samples 
 Bash scripts are based on the pipeline for SNP analysis of [Coral_Stress_Phenome](https://github.com/hputnam/Coral_Stress_Phenome/tree/main/Genotype_Analysis/Pocillopora_acuta_PacBio_Assembly/RNAseq_short_variant_analysis) project and on the work of [Federica Scucchia](https://github.com/fscucchia/Pastreoides_development_depth/tree/main/SNPs), with modifications.
 
 ### Programs
@@ -60,7 +60,4 @@ awk 'NR>1' "${OUT}_INDELs_VarScores_filterPASSED_DPfilterNoCall.GT.DP.txt" | wc 
 [plink.filt.no_rel.0.4.sh](plink.filt.no_rel.0.4.sh) takes the [list](keep_no_rel.txt) of samples where in addition to collapsing artificially produced clonal samples (i.e. known fragments of the same colony) the samples with a KING coefficient > 0.177 are also collapsed. It also performs an additional QC. 
 
 ### Fst analysis
-[Fst.new.github.R](https://github.com/talimass/Cayman-translocation/blob/main/RNAseq_analysis/Connectivity/Fst.new.github.R) runs Fst analysis between both different depths and sites of the samples, visualises the results via heatmap, PCA plot, builds UPGMA tree based on IBS distances, performs pcadapt analysis. Metadata can be found [here](https://github.com/talimass/Cayman-translocation/blob/main/RNAseq_analysis/Connectivity/Metadata.csv).
-
-### Filter out pcadapt outliers
-[plink.filt.pcadapt.sh](plink.filt.pcadapt.sh) filters out outlier SNP available [here](outliers_to_remove_0.05.txt).
+[Fst.new.github.R](https://github.com/talimass/Cayman-translocation/blob/main/RNAseq_analysis/Connectivity/Fst.new.github.R) runs Fst analysis between both different depths and sites of the samples. Metadata can be found [here](https://github.com/talimass/Cayman-translocation/blob/main/RNAseq_analysis/Connectivity/Metadata.csv).
