@@ -56,24 +56,27 @@ treat_cols   <- c(SS = "#66C2A5", SD = "#FC8D62", DD = "#8DA0CB", DS = "#E78AC3"
 # is used and flagged. If the stain line was measured directly on the micro-CT
 # stack (green line in Fig. 2E-H), replace ext_mm with those values.
 #
-# colony_id: parent colony (genet) of each fragment. Fill this in from the
-# 'colony' column of Physiology_P.astreoides2_revision.csv if SS/SD (or DD/DS)
-# fragments in this subset come from the same parent colony. If left NA, the
-# fragment is used as the grouping unit.
+# colony_id: parent colony of each fragment. The scanned SS and SD fragments
+# are the two halves of the same three shallow colonies, and DD and DS the two
+# halves of the same three deep colonies (pairs confirmed by T. Mass):
+# S1 = 40_SD + 65_SS, S2 = 46_SD + 63_SS, S3 = 48_SD + 61_SS,
+# D1 = 27_DD + 52_DS, D2 = 29_DD + 54_DS, D3 = 30_DD + 50_DS.
+# With colony_id filled in, the thickness models are split-plot models (origin
+# tested between colonies, transplant depth within colonies, between halves).
 meta <- tribble(
   ~fragment, ~ext_mm, ~ext_source,              ~site, ~colony_id,
-  "27_DD",   2.575,   "growth.csv",             "MF",  NA,
-  "29_DD",   1.487,   "growth.csv",             "MF",  NA,
-  "30_DD",   2.873,   "growth.csv",             "MF",  NA,
-  "40_SD",   2.486,   "growth.csv",             "MF",  NA,
-  "46_SD",   1.844,   "growth.csv",             "MF",  NA,
-  "48_SD",   2.148,   "growth.csv",             "MF",  NA,
-  "50_DS",   2.223,   "growth.csv",             "MF",  NA,
-  "52_DS",   3.103,   "growth.csv",             "MF",  NA,
-  "54_DS",   2.307,   "DS mean (no value)",     "MF",  NA,
-  "61_SS",   3.266,   "growth.csv",             "MF",  NA,
-  "63_SS",   3.218,   "growth.csv",             "MF",  NA,
-  "65_SS",   3.018,   "growth.csv",             "MF",  NA
+  "27_DD",   2.575,   "growth.csv",             "MF",  "D1",
+  "29_DD",   1.487,   "growth.csv",             "MF",  "D2",
+  "30_DD",   2.873,   "growth.csv",             "MF",  "D3",
+  "40_SD",   2.486,   "growth.csv",             "MF",  "S1",
+  "46_SD",   1.844,   "growth.csv",             "MF",  "S2",
+  "48_SD",   2.148,   "growth.csv",             "MF",  "S3",
+  "50_DS",   2.223,   "growth.csv",             "MF",  "D3",
+  "52_DS",   3.103,   "growth.csv",             "MF",  "D1",
+  "54_DS",   2.307,   "DS mean (no value)",     "MF",  "D2",
+  "61_SS",   3.266,   "growth.csv",             "MF",  "S3",
+  "63_SS",   3.218,   "growth.csv",             "MF",  "S2",
+  "65_SS",   3.018,   "growth.csv",             "MF",  "S1"
 ) %>%
   mutate(stain_um  = ext_mm * 1000,
          colony_id = ifelse(is.na(colony_id), fragment, colony_id))
@@ -250,6 +253,37 @@ for (resp in c("New", "Pre", "Delta")) {
   print(emmeans(fit1, pairwise ~ Treatment, adjust = "tukey"))
 }
 
+# ---- 5a-bis. Split-plot model and paired halves (needs colony_id) ------------
+# Origin varies between colonies; transplant depth varies within colonies
+# (the two halves). Colony is therefore a random effect, and the transplant
+# effect is estimated from the paired halves.
+has_colony <- any(meta$colony_id != meta$fragment)
+if (has_colony) {
+  for (resp in c("New", "Pre", "Delta")) {
+    cat("\n\n==== Split-plot LMM:", resp, "~ Origin * Transplant + (1 | colony_id) ====\n")
+    fit_sp <- lmer(as.formula(paste(resp, "~ Origin * Transplant + (1 | colony_id)")),
+                   data = zone_wide, REML = TRUE)
+    print(anova(fit_sp, type = 2, ddf = "Satterthwaite"))
+    print(summary(fit_sp)$varcor)
+    cat("\nTransplant effect within each origin (paired halves):\n")
+    print(emmeans(fit_sp, pairwise ~ Transplant | Origin, lmer.df = "satterthwaite"))
+  }
+
+  cat("\n\n==== Paired t-tests: halves of the same colony (S = shallow, D = deep transplant) ====\n")
+  halves <- zone_wide %>%
+    select(colony_id, Origin, Transplant, New, Pre, Delta) %>%
+    pivot_wider(names_from = Transplant, values_from = c(New, Pre, Delta))
+  print(as.data.frame(halves))
+  for (o in c("S", "D")) for (v in c("New", "Pre", "Delta")) {
+    h  <- filter(halves, Origin == o)
+    tt <- t.test(h[[paste0(v, "_S")]], h[[paste0(v, "_D")]], paired = TRUE)
+    cat(sprintf("Origin %s, %-5s: mean diff (S - D half) = %6.1f um, t(%d) = %5.2f, p = %.3f\n",
+                o, v, tt$estimate, as.integer(tt$parameter), tt$statistic, tt$p.value))
+  }
+} else {
+  cat("\n\nNOTE: colony_id not filled in -> split-plot model and paired tests skipped.\n")
+}
+
 # ---- 5b. Permutation tests (robust to n = 3 per treatment) -------------------
 perm_F <- function(y, g, nperm = 9999, seed = 2025) {
   set.seed(seed)
@@ -347,8 +381,13 @@ print(poros %>% group_by(Treatment) %>%
                   porosity_sem  = sd(total_porosity_perc) / sqrt(n()),
                   thick_mean    = mean(mean_thickness_um),
                   thick_sem     = sd(mean_thickness_um) / sqrt(n())))
+poros <- poros %>% mutate(fragment = sample) %>%
+  left_join(select(meta, fragment, colony_id), by = "fragment")
 for (resp in c("total_porosity_perc", "mean_thickness_um")) {
   cat("\n--", resp, "--\n")
+  cat("Split-plot LMM (colony random effect):\n")
+  print(anova(lmer(as.formula(paste(resp, "~ Origin * Transplant + (1 | colony_id)")),
+                   data = poros), type = 2, ddf = "Satterthwaite"))
   a <- Anova(lm(as.formula(paste(resp, "~ Origin * Transplant")), data = poros), type = 2)
   print(a); print(peta2(a))
   print(emmeans(lm(as.formula(paste(resp, "~ Treatment")), data = poros),
