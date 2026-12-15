@@ -10,9 +10,123 @@ library(vegan)
 library(pairwiseAdonis)
 library(rcompanion)
 library(multcompView)
+library(tibble)
+library(ggrepel)
+library(patchwork)
 
 # setting working directory 
 setwd("/home/gospozha/haifa/cayman/rna/mapping/github/plasticity/")
+
+#### Direct response magnitude and PC sensitivity (added for revision) ####
+# Same variance-weighted metric as in the original analysis.
+# First pair = shallow-origin response; second pair = deep-origin response.
+# Bootstrap compares centroid shifts, not the individual distances from origin.
+plasticity_sensitivity <- function(pca_df, percent_var, groups, B = 1999) {
+  n_pc <- c(PC1_PC2 = 2,
+            PC70 = which(cumsum(percent_var) >= 0.70)[1],
+            PC90 = which(cumsum(percent_var) >= 0.90)[1])
+  g <- factor(pca_df$condition, levels = groups)
+  stopifnot(!anyNA(g), all(table(g) > 0))
+  origin <- ifelse(g %in% groups[1:2], "shallow", "deep")
+
+  # If genet IDs are present, resample whole genets, preserving shared samples.
+  # Otherwise resample individual samples within condition.
+  has_genet <- "genet" %in% names(pca_df)
+  known <- if (has_genet) !is.na(pca_df$genet) &
+    nzchar(trimws(as.character(pca_df$genet))) else rep(FALSE, nrow(pca_df))
+  cluster <- paste0("sample_", seq_len(nrow(pca_df)))
+  if (any(known)) {
+    cluster[known] <- paste0("genet_", trimws(as.character(pca_df$genet[known])))
+    if (!all(known)) warning("Missing genet IDs treated as separate samples.")
+    # Stratify by origin unless a genet occurs in both origins.
+    shared_origin <- any(vapply(split(origin, cluster),
+                                function(x) length(unique(x)) > 1, logical(1)))
+    strata <- if (shared_origin) rep("all", length(g)) else origin
+    bootstrap_unit <- if (all(known)) "genet" else "genet / unassigned sample"
+  } else {
+    strata <- as.character(g)
+    bootstrap_unit <- "sample (genet IDs unavailable)"
+  }
+  cluster_rows <- split(seq_along(g), cluster)
+  cluster_strata <- split(names(cluster_rows), vapply(cluster_rows,
+    function(i) strata[i[1]], character(1)))
+  draw_rows <- function() {
+    ids <- unlist(lapply(cluster_strata, function(x)
+      sample(x, length(x), replace = TRUE)), use.names = FALSE)
+    unlist(cluster_rows[ids], use.names = FALSE)
+  }
+  # Reuse the same bootstrap resamples at all three PC thresholds.
+  boot_rows <- replicate(B, draw_rows(), simplify = FALSE)
+
+  results <- lapply(names(n_pc), function(label) {
+    k <- unname(n_pc[label])
+    pcs <- paste0("PC", seq_len(k))
+    w <- percent_var[seq_len(k)] / sum(percent_var[seq_len(k)])
+    scores <- as.matrix(pca_df[, pcs, drop = FALSE])
+    # Euclidean distance after multiplying each PC by sqrt(weight)
+    # is identical to the original weighted_pc_distance().
+    scores <- sweep(scores, 2, sqrt(w), "*")
+    get_centroid <- function(idx, group) {
+      colMeans(scores[idx[g[idx] == group], , drop = FALSE])
+    }
+    idx <- seq_along(g)
+    shallow <- get_centroid(idx, groups[1])
+    deep <- get_centroid(idx, groups[3])
+    ref <- matrix(NA_real_, nrow(scores), k)
+    ref[origin == "shallow", ] <- matrix(shallow, sum(origin == "shallow"), k, byrow = TRUE)
+    ref[origin == "deep", ] <- matrix(deep, sum(origin == "deep"), k, byrow = TRUE)
+    df <- data.frame(condition = g, Plasticity = sqrt(rowSums((scores - ref)^2)))
+
+    # Original sample-level statistics, including all six BH-adjusted comparisons.
+    # These Wilcoxon/Kruskal tests do not account for genet dependence.
+    pw <- pairwise.wilcox.test(df$Plasticity, g, p.adjust.method = "BH")
+    direct <- wilcox.test(df$Plasticity[g == groups[2]],
+                          df$Plasticity[g == groups[4]])
+    group_stats <- df %>% group_by(condition) %>% summarise(
+      n = n(), mean = mean(Plasticity), median = median(Plasticity),
+      sd = sd(Plasticity), .groups = "drop") %>%
+      mutate(PC_set = label, n_pcs = k, .before = 1)
+
+    # Weighted magnitudes of the two group-centroid shifts (PCA arrow vectors).
+    shifts <- function(idx) {
+      c(shallow = sqrt(sum((get_centroid(idx, groups[2]) -
+                             get_centroid(idx, groups[1]))^2)),
+        deep = sqrt(sum((get_centroid(idx, groups[4]) -
+                          get_centroid(idx, groups[3]))^2)))
+    }
+    observed <- shifts(idx)
+    boot_diff <- vapply(boot_rows, function(i) {
+      z <- shifts(i)
+      unname(z[1] - z[2])
+    }, numeric(1))
+    valid <- is.finite(boot_diff)
+    # Some cluster resamples can omit a condition; exclude these replicates.
+    ci <- if (any(valid)) quantile(boot_diff[valid], c(0.025, 0.975),
+                                   names = FALSE) else c(NA_real_, NA_real_)
+    if (sum(valid) < 0.9 * B) warning("Many bootstrap replicates omitted a condition.")
+
+    comparison <- data.frame(
+      PC_set = label, n_pcs = k,
+      variance_percent = 100 * sum(percent_var[seq_len(k)]),
+      contrast = paste(groups[2], "vs", groups[4]),
+      p_Kruskal = kruskal.test(Plasticity ~ condition, data = df)$p.value,
+      p_direct_Wilcoxon = direct$p.value,
+      p_direct_BH = pw$p.value[groups[4], groups[2]],
+      median_distance_difference = median(df$Plasticity[g == groups[2]]) -
+                                   median(df$Plasticity[g == groups[4]]),
+      shallow_centroid_shift = unname(observed[1]),
+      deep_centroid_shift = unname(observed[2]),
+      shift_difference = unname(observed[1] - observed[2]),
+      shift_diff_CI_low = ci[1], shift_diff_CI_high = ci[2],
+      bootstrap_unit = bootstrap_unit, valid_bootstrap = sum(valid))
+    list(comparison = comparison, group_stats = group_stats,
+         pairwise = pw$p.value)
+  })
+  names(results) <- names(n_pc)
+  list(comparison = bind_rows(lapply(results, function(x) x$comparison)),
+       group_stats = bind_rows(lapply(results, function(x) x$group_stats)),
+       pairwise = lapply(results, function(x) x$pairwise))
+}
 
 #### PCA on translocation ####
 
@@ -27,7 +141,7 @@ MetaData$RIN2 <- as.factor(MetaData$RIN2)
 MetaData$rRNA <- as.factor(MetaData$rRNA)
 MetaData$origin_depth <- as.factor(MetaData$origin_depth)
 MetaData$transplant_depth <- as.factor(MetaData$transplant_depth)
-
+MetaData$genet <- as.factor(MetaData$genet)
 # sample names in both objects
 samples_meta  <- MetaData$id
 samples_count <- colnames(countData)
@@ -83,8 +197,7 @@ pca_variance_table <- tibble(
 )
 
 head(pca_variance_table, 10)
-#n_pcs <- which(cumsum(percent_var_percent) >= 70)[1]
-n_pcs <- 2
+n_pcs <- which(cumsum(percent_var_percent) >= 70)[1]
 pc_cols <- paste0("PC", 1:n_pcs)
 pc_weights <- percent_var[1:n_pcs]
 
@@ -352,6 +465,14 @@ letter_df <- data.frame(
 )
 
 
+# Direct magnitude comparison and PC sensitivity (added for revision)
+# Compare SS -> SD with DD -> DS; positive shift_difference = larger shallow-origin shift.
+transplant_sensitivity <- withr::with_seed(123, plasticity_sensitivity(
+  pca_df, percent_var, groups = c("SS", "SD", "DD", "DS")))
+print(transplant_sensitivity$comparison, row.names = FALSE)
+print(transplant_sensitivity$group_stats, n = Inf)
+print(transplant_sensitivity$pairwise)
+
 plas_stats <- pca_plasticity_df %>%
   group_by(condition) %>%
   summarise(
@@ -368,7 +489,7 @@ plas_stats <- pca_plasticity_df %>%
   left_join(letter_df, by = "condition")
 
 # Global y-position for significance letters
-y_label <- max(pca_plasticity_df$Plasticity, na.rm = TRUE) * 1.12
+y_label <- max(c(pca_plasticity_df$Plasticity, plas_stats$upper), na.rm = TRUE) * 1.12
 
 
 p_plas <- ggplot(
@@ -459,6 +580,99 @@ TukeyHSD(aov(model_deepness))
 shapiro.test(residuals(model_deepness))
 
 
+#### Depth-axis projection (added for visualization) ####
+# Project transplant samples onto the SS -> DD axis in weighted PCA space.
+# The mean SS projection is 0 and the mean DD projection is 1.
+# Values outside [0, 1] are retained. This is not a DAPC or a classifier.
+# Run before the seasonal PCA overwrites pca_df and percent_var.
+
+projection_colors <- c(
+  "S" = "#b495ff", "SS" = "#e16cb2", "SD" = "#4d68a4",
+  "D" = "#9aced3", "DD" = "#58b799", "DS" = "#f97642"
+)
+
+make_depth_projection <- function(pca_df, percent_var, n_pcs,
+                                  shallow = "SS", deep = "DD") {
+  pc_cols <- paste0("PC", seq_len(n_pcs))
+  pc_weights <- percent_var[seq_len(n_pcs)]
+  pc_weights <- pc_weights / sum(pc_weights)
+
+  # Use the same variance weighting as in the plasticity analysis.
+  scores <- as.matrix(pca_df[, pc_cols, drop = FALSE])
+  scores <- sweep(scores, 2, sqrt(pc_weights), "*")
+
+  SS_center <- colMeans(scores[pca_df$condition == shallow, , drop = FALSE])
+  DD_center <- colMeans(scores[pca_df$condition == deep, , drop = FALSE])
+  depth_axis <- DD_center - SS_center
+  axis_length_sq <- sum(depth_axis^2)
+  if (!is.finite(axis_length_sq) || axis_length_sq <= 0) {
+    stop("The shallow and deep control centroids do not define a valid axis.")
+  }
+
+  pca_df$depth_projection <- as.numeric(
+    sweep(scores, 2, SS_center, "-") %*% depth_axis / axis_length_sq
+  )
+  pca_df
+}
+
+plot_depth_projection <- function(projection_scores) {
+  # All four conditions in one panel, with a common bandwidth.
+  bw <- bw.nrd0(projection_scores$depth_projection)
+
+  ggplot(projection_scores, aes(x = depth_projection,
+                            fill = condition, color = condition)) +
+    geom_density(alpha = 0.28, linewidth = 0.5, bw = bw) +
+    geom_rug(alpha = 0.7, linewidth = 0.4) +
+    geom_vline(xintercept = c(0, 1), linetype = "dashed",
+               linewidth = 0.3, color = "grey50") +
+    scale_fill_manual(values = projection_colors) +
+    scale_color_manual(values = projection_colors) +
+    theme_classic() +
+    labs(x = "Shallow-to-mesophotic transcriptomic axis", y = "Density",
+         fill = "Treatment", color = "Treatment") +
+    theme(axis.title = element_text(size = 8),
+          axis.text = element_text(size = 7),
+          strip.background = element_blank(),
+          strip.text = element_text(size = 8),
+          legend.title = element_blank(),
+          legend.text = element_text(size = 7),
+          legend.position = "top")
+}
+
+# Two-PC projection retained for sensitivity only
+projection_scores <- make_depth_projection(pca_df, percent_var, n_pcs = 2)
+p_projection_2 <- plot_depth_projection(projection_scores)
+
+# Sensitivity: retain the minimum number of PCs explaining >=70% or >=90%.
+# These calls do not overwrite the primary PC selection.
+projection_n70 <- which(cumsum(percent_var) >= 0.70)[1]
+projection_n90 <- which(cumsum(percent_var) >= 0.90)[1]
+projection_scores_70 <- make_depth_projection(pca_df, percent_var, projection_n70)
+projection_scores_90 <- make_depth_projection(pca_df, percent_var, projection_n90)
+p_projection_70 <- plot_depth_projection(projection_scores_70)
+p_projection <- p_projection_70
+print(p_projection)
+p_projection_90 <- plot_depth_projection(projection_scores_90)
+
+# Compare all three projections; each column has its own density scale.
+projection_title <- function(k) {
+  paste0(k, " PCs (", round(100 * sum(percent_var[seq_len(k)]), 1), "%)")
+}
+p_projection_sensitivity <- (
+  (p_projection_2 + ggtitle(projection_title(2))) |
+  (p_projection_70 + ggtitle(projection_title(projection_n70))) |
+  (p_projection_90 + ggtitle(projection_title(projection_n90)))
+) + plot_layout(guides = "collect") &
+  theme(legend.position = "top", plot.title = element_text(size = 9))
+print(p_projection_sensitivity)
+
+# Separate figures; the primary projection uses >=70% variance.
+ggsave("depth_axis_projection.pdf", plot = p_projection,
+       width = 9, height = 6, units = "cm", useDingbats = FALSE)
+ggsave("depth_axis_projection_sensitivity.pdf", plot = p_projection_sensitivity,
+       width = 24, height = 7, units = "cm", useDingbats = FALSE)
+
+
 #### PCA on season ####
 
 # reading count matrix from a file
@@ -472,7 +686,7 @@ MetaData$RIN2 <- as.factor(MetaData$RIN2)
 MetaData$rRNA <- as.factor(MetaData$rRNA)
 MetaData$depth <- as.factor(MetaData$depth)
 MetaData$season <- as.factor(MetaData$month)
-
+MetaData$genet <- as.factor(MetaData$genet)
 # sample names in both objects
 samples_meta  <- MetaData$id
 samples_count <- colnames(countData)
@@ -528,8 +742,7 @@ pca_variance_table <- tibble(
 )
 
 head(pca_variance_table, 10)
-#n_pcs <- which(cumsum(percent_var_percent) >= 70)[1]
-n_pcs <- 2
+n_pcs <- which(cumsum(percent_var_percent) >= 70)[1]
 pc_cols <- paste0("PC", 1:n_pcs)
 pc_weights <- percent_var[1:n_pcs]
 
@@ -787,6 +1000,14 @@ letter_df <- data.frame(
   Letter = cld$Letters
 )
 
+# Direct magnitude comparison and PC sensitivity (added for revision)
+# Compare S -> SS with D -> DD; positive shift_difference = larger shallow seasonal shift.
+seasonal_sensitivity <- withr::with_seed(123, plasticity_sensitivity(
+  pca_df, percent_var, groups = c("S", "SS", "D", "DD")))
+print(seasonal_sensitivity$comparison, row.names = FALSE)
+print(seasonal_sensitivity$group_stats, n = Inf)
+print(seasonal_sensitivity$pairwise)
+
 # plot
 plas_stats <- pca_season_df %>%
   group_by(condition) %>%
@@ -803,9 +1024,8 @@ plas_stats <- pca_season_df %>%
   ) %>%
   left_join(letter_df, by = "condition")
 
-# Global y-position for significance letters
-plas_stats <- plas_stats %>%
-  mutate(label_y = 155)
+# Global y-position for significance letters (seasonal data, not transplant data)
+y_label <- max(c(pca_season_df$Plasticity, plas_stats$upper), na.rm = TRUE) * 1.12
 
 p_season_shift <- ggplot(
   pca_season_df,
@@ -893,6 +1113,33 @@ TukeyHSD(aov(model_deepness))
 shapiro.test(residuals(model_deepness))
 
 
+#### Seasonal depth-axis projection ####
+# Winter shallow (S) and winter deep (D) define 0 and 1.
+# The summer samples (SS, DD) are projected onto the same axis.
+season_projection_n70 <- which(cumsum(percent_var) >= 0.70)[1]
+season_projection_n90 <- which(cumsum(percent_var) >= 0.90)[1]
+season_projection_scores <- make_depth_projection(
+  pca_df, percent_var, season_projection_n70, shallow = "S", deep = "D")
+p_season_projection <- plot_depth_projection(season_projection_scores)
+print(p_season_projection)
+
+p_season_projection_2 <- plot_depth_projection(make_depth_projection(
+  pca_df, percent_var, 2, shallow = "S", deep = "D"))
+p_season_projection_90 <- plot_depth_projection(make_depth_projection(
+  pca_df, percent_var, season_projection_n90, shallow = "S", deep = "D"))
+p_season_projection_sensitivity <- (
+  (p_season_projection_2 + ggtitle(projection_title(2))) |
+  (p_season_projection + ggtitle(projection_title(season_projection_n70))) |
+  (p_season_projection_90 + ggtitle(projection_title(season_projection_n90)))
+) + plot_layout(guides = "collect") &
+  theme(legend.position = "top", plot.title = element_text(size = 9))
+print(p_season_projection_sensitivity)
+ggsave("seasonal_depth_axis_projection.pdf", plot = p_season_projection,
+       width = 9, height = 6, units = "cm", useDingbats = FALSE)
+ggsave("seasonal_depth_axis_projection_sensitivity.pdf", plot = p_season_projection_sensitivity,
+       width = 24, height = 7, units = "cm", useDingbats = FALSE)
+
+
 #### plots ####
 treatment_colors <- c(
   "S" = "#b495ff",
@@ -903,32 +1150,91 @@ treatment_colors <- c(
   "DS" = "#f97642"
 )
 
+p_projection_vertical <- p_projection +
+  scale_x_reverse(
+    breaks = c(0, 0.5, 1, 1.5),
+    labels = c("0 (SS)", "0.5", "1 (DD)", "1.5")
+  ) +
+  coord_flip() +
+  labs(
+    x = "SS-to-DD transcriptomic axis",
+    y = "Density"
+  ) +
+  theme(
+    legend.position = "none"
+  )
 
-combined <- (p_season_pca + p_season_shift)/ (p_pca + p_plas) +
-  plot_annotation(tag_levels = 'A')& # Note the '&' instead of '+'
-  theme(plot.tag = element_text(face = "bold", size = 9))&
-  theme(plot.title = element_blank(), axis.title = element_text(size = 8),
-        axis.text = element_text(size = 7),
-        legend.title = element_text(size = 8),
-        legend.text = element_text(size = 7))&
-  scale_color_manual(values = treatment_colors,
-                     name = "Treatment") 
+p_projection_vertical
+
+design <- "
+ABE
+CDE
+"
+
+combined <- (
+  p_season_pca + p_season_shift +
+    p_pca + p_plas +
+    p_projection_vertical +
+    plot_layout(
+      design = design,
+      widths = c(1, 1, 1.1),
+      heights = c(1, 1)
+    ) +
+    plot_annotation(tag_levels = "A")
+) &
+  theme(
+    plot.tag = element_text(face = "bold", size = 9),
+    plot.title = element_blank(),
+    axis.title = element_text(size = 8),
+    axis.text = element_text(size = 7),
+    legend.title = element_text(size = 8),
+    legend.text = element_text(size = 7)
+  ) &
+  scale_color_manual(
+    values = treatment_colors,
+    name = "Treatment"
+  )
+
 combined
 
+
 ggsave(
-  "/home/gospozha/haifa/cayman/manuscript/revision/figs/combined_fig5.pdf",
+  "combined_fig53.pdf",
   plot = combined,
-  width = 14.4,
-  height = 11,
+  width = 17.4,
+  height = 10,
   units = "cm",
   device = "pdf",
   useDingbats = FALSE
 )
+
 ggsave(
-  "/home/gospozha/haifa/cayman/manuscript/revision/figs/combined_fig5.jpg",
+  "combined_fig53.jpg",
   plot = combined,
-  width = 14.4,
-  height = 11,
+  width = 17.4,
+  height = 10,
   units = "cm",
-  device = "jpg"
+  dpi = 600
 )
+
+
+#### Export additional results (added for revision) ####
+write.csv(transplant_sensitivity$comparison, "plasticity_transplant_sensitivity.csv", row.names = FALSE)
+write.csv(seasonal_sensitivity$comparison, "plasticity_seasonal_sensitivity.csv", row.names = FALSE)
+write.csv(transplant_sensitivity$group_stats, "plasticity_transplant_group_stats.csv", row.names = FALSE)
+write.csv(seasonal_sensitivity$group_stats, "plasticity_seasonal_group_stats.csv", row.names = FALSE)
+
+# Export all six BH-adjusted pairwise contrasts for each PC selection.
+export_pairwise <- function(result, filename) {
+  out <- bind_rows(lapply(names(result$pairwise), function(pc_set) {
+    z <- as.data.frame(as.table(result$pairwise[[pc_set]]))
+    names(z) <- c("group1", "group2", "p_BH")
+    z <- z[!is.na(z$p_BH), , drop = FALSE]
+    z$PC_set <- pc_set
+    z[, c("PC_set", "group1", "group2", "p_BH")]
+  }))
+  write.csv(out, filename, row.names = FALSE)
+}
+export_pairwise(transplant_sensitivity, "plasticity_transplant_pairwise.csv")
+export_pairwise(seasonal_sensitivity, "plasticity_seasonal_pairwise.csv")
+
