@@ -487,12 +487,12 @@ ggsave("~/haifa/cayman/rna/mapping/github/fin/combined.fig56.pdf", combined_go, 
 
 
 #### WGCNA Modules ####
-setwd("/home/gospozha/haifa/cayman/rna/mapping/github/rin/GO.new")
+setwd("/home/gospozha/haifa/cayman/rna/mapping/github/rin/WGCNA_genet/")
 # Read your data
 # Get module name from moduleColor, e.g. "MEblack" -> "black"
 # Create the correct p-value column name for each gene
 # Now use rowwise() to pull out the correct pval for each gene
-cluster.wgcna <- read.csv( "../geneInfo.vst.outliers.csv", header = TRUE, row.names = 1) %>%
+cluster.wgcna <- read.csv( "geneInfo.vst.outliers.genet.csv", header = TRUE, row.names = 1) %>%
   mutate(module = gsub("^ME", "", moduleColor)) %>%
   mutate(pval_col = paste0("p.MM.", module), mm_col = (paste0("MM.", module))) %>%
   rowwise() %>%
@@ -526,7 +526,7 @@ signif_genes <- cluster.wgcna %>%
   filter(module_pval < 0.05, abs(module_mm) > 0.8) %>%
   filter(!!parse_expr(gs_filter))
 
-#6,394 genes
+#6,271 genes
 
 clustered_signif_genes <- signif_genes %>%
   group_by(moduleCluster) %>%
@@ -555,7 +555,7 @@ run_enrichment <- function(comp_name) {
                          qvalueCutoff = 0.2)
   enrichment@result <- enrichment@result %>% 
     dplyr::filter(Count >= 2)
-  write_csv(enrichment@result, paste0("enrichment_results.cluster", comp_name, ".vst.GS2.csv"))  
+  write_csv(enrichment@result, paste0("enrichment_results.cluster", comp_name, ".vst.genet.GS2.csv"))  
   # Plot dotplot if any significant terms
   
   if (any(enrichment@result$p.adjust <= 0.05)) {
@@ -569,7 +569,7 @@ run_enrichment <- function(comp_name) {
                  font.size = 8) +
       ggtitle(paste0("Cluster ", comp_name))
     
-    ggsave(paste0("enrichment_dotplot.cluster", comp_name, ".vst.outliers2.jpg"), p, width = 4, height = 6)
+    ggsave(paste0("enrichment_dotplot.cluster", comp_name, ".vst.genet.outliers2.jpg"), p, width = 4, height = 6)
   }
 }
 
