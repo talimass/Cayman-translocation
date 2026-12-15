@@ -24,13 +24,14 @@ library(ggpattern)
 library(lme4)
 library(lmerTest)
 library(fitdistrplus)
+library(nlme)
 # working directory
-setwd("~/haifa/cayman/P.astreoides_physiology/github3/")
-save.image("physio.revision.R")
-load("physio.revision.R")
+setwd("~/haifa/cayman/P.astreoides_physiology/github3/revision/")
+#save.image("physio.revision.iScience.R")
+load("physio.revision.iScience.R")
 ##### physiology #####
 # opening file, checking, replacing characters to vectors when needed
-physio <- read.csv('Physiology_P.astreoides2_revision.csv', stringsAsFactors = F)
+physio <- read.csv('Physiology_P.astreoides2_revision_with_ids.csv', stringsAsFactors = F)
 str(physio)
 #View(physio)
 physio$Treatment = factor(physio$Treatment, levels = c("S", "SS", "SD", "D", "DD", "DS"))
@@ -38,6 +39,8 @@ physio$Coral = factor(physio$Coral, levels = c("MF", "CC"))
 physio$Month = factor(physio$Month, levels = c("Nov", "July"))
 physio$colony_id <- paste(physio$colony, physio$origin, physio$Coral, sep = "_")
 physio$coral_id <- paste(physio$coral.number, physio$origin, physio$Coral, sep = "_")
+physio$split_colony_id <- as.factor(physio$split_colony_id)
+physio$genet_id <- as.factor(physio$genet_id)
 physio <- na.omit(physio)
 # adding the same theme to each plot
 mytheme = theme_bw()+
@@ -71,7 +74,117 @@ adonis_result <- adonis2(vars ~ Coral, data = physio, method = "euclidean", perm
 print(adonis_result)
 # no effect on vars
 
-#### Protein.cm ####
+#### function to accumulate statistics ####
+
+collect_lmm_stats <- function(model,
+                              feature,
+                              transformation = "None",
+                              posthoc = NULL,
+                              effect = "Treatment",
+                              random_effect = "genet_id",
+                              ddf = "Satterthwaite") {
+  
+  # Ensure that the model supports F-tests and p-values
+  if (!inherits(model, "lmerModLmerTest")) {
+    model <- lmerTest::as_lmerModLmerTest(model)
+  }
+  
+  # ANOVA statistics
+  anova_tab <- as.data.frame(
+    anova(model, type = 3, ddf = ddf)
+  )
+  
+  stat <- anova_tab[effect, , drop = FALSE]
+  
+  # Data actually used in the fitted model
+  mf <- model.frame(model)
+  
+  # Number of levels of the random effect
+  n_groups <- nlevels(
+    lme4::getME(model, "flist")[[random_effect]]
+  )
+  
+  # Sample size per treatment
+  group_sizes <- table(mf[[effect]])
+  
+  n_per_group <- paste(
+    names(group_sizes),
+    as.numeric(group_sizes),
+    sep = "=",
+    collapse = "; "
+  )
+  
+  # Extract post hoc comparisons
+  posthoc_tab <- NULL
+  significant_pairs <- NA_character_
+  
+  if (!is.null(posthoc)) {
+    
+    # Supports both emmeans(pairwise ...) and pairs(emm)
+    if (inherits(posthoc, "emm_list")) {
+      posthoc <- posthoc$contrasts
+    }
+    
+    posthoc_tab <- as.data.frame(summary(posthoc))
+    
+    significant_pairs <- paste(
+      posthoc_tab$contrast[
+        !is.na(posthoc_tab$p.value) &
+          posthoc_tab$p.value < 0.05
+      ],
+      collapse = "; "
+    )
+    
+    if (significant_pairs == "") {
+      significant_pairs <- "None"
+    }
+    
+    posthoc_tab <- data.frame(
+      Feature = feature,
+      posthoc_tab
+    )
+  }
+  
+  # Create a row for the supplementary table
+  stats <- data.frame(
+    Feature = feature,
+    Statistical_test = "LMM",
+    Transformation = transformation,
+    Fixed_effect = effect,
+    Random_effect = random_effect,
+    Model = paste(deparse(formula(model)), collapse = " "),
+    Test_value = sprintf(
+      "F(%g, %.2f) = %.2f",
+      stat$NumDF,
+      stat$DenDF,
+      stat$`F value`
+    ),
+    NumDF = stat$NumDF,
+    DenDF = stat$DenDF,
+    F_value = stat$`F value`,
+    p_value = stat$`Pr(>F)`,
+    n = nobs(model),
+    n_random_effect_levels = n_groups,
+    n_per_group = n_per_group,
+    Post_hoc_test = if (is.null(posthoc)) NA_character_ else "Tukey",
+    Significant_comparisons = significant_pairs,
+    Singular_fit = lme4::isSingular(model),
+    DF_method = ddf
+  )
+  
+  # Save all relevant information
+  return(list(
+    statistics = stats,
+    posthoc = posthoc_tab,
+    model = model,
+    anova = anova_tab,
+    summary = summary(model),
+    variance_components = as.data.frame(VarCorr(model))
+  ))
+}
+physio_results <- list()
+
+#### Protein ####
 # checking for normality and homoscedasticity
 shapiro.test(physio$Protein.conc.ug.ml)  # data is not normal (p.value < 0.05)
 leveneTest(Protein.conc.ug.ml~Treatment, d=physio) # heteroscedasticity of variance (p.value < 0.05)
@@ -86,7 +199,7 @@ ggplot(physio, aes(x = sqrt(Protein.conc.ug.ml))) +
 
 # lmer
 # mixed model
-model <- lmer(sqrt(Protein.conc.ug.ml) ~ Treatment + (1 | colony_id), data = physio)
+model <- lmer(sqrt(Protein.conc.ug.ml) ~ Treatment + (1 | genet_id), data = physio)
 
 summary(model)
 anova(model)
@@ -119,6 +232,14 @@ placement <- physio %>%
 colnames(placement)[2] <- "Placement.Value"
 letters.df <- left_join(letters.df, placement) 
 
+# SAVE ALL STATISTICS
+physio_results[["Protein"]] <- collect_lmm_stats(
+  model,
+  feature = "Protein concentration",
+  transformation = "Square root",
+  posthoc = posthoc
+)
+
 # boxplot with letters
 protein.anova <- ggplot(physio, aes(y = (Protein.conc.ug.ml), x = Treatment)) +
   geom_boxplot_pattern(
@@ -126,7 +247,7 @@ protein.anova <- ggplot(physio, aes(y = (Protein.conc.ug.ml), x = Treatment)) +
     lwd = 0.4, pattern_fill = "gray", pattern_density = 0.08, pattern_spacing = 0.02) +
   scale_fill_manual(values = fill_colors) +
   scale_pattern_manual(values = fill_patterns) +
-  labs(y= "Protein concentration (ug/ml)", title = "Coral host protein concentration")+
+  labs(y= expression("Protein concentration (" * mu * "g " * mL^{-1} * ")"), title = "Coral host protein concentration")+
   mytheme +
   guides(fill = FALSE, pattern = FALSE) +
   #scale_x_discrete(labels = c("10", "10→10", "10→40", "40", "40→40", "40→10")) +
@@ -136,6 +257,118 @@ protein.anova <- ggplot(physio, aes(y = (Protein.conc.ug.ml), x = Treatment)) +
 protein.anova
 
 #ggsave("prot.conc.anova.jpg", protein.anova, width = 4, height = 4)
+
+#### Protein/cm ####
+
+# Calculate surface-area-normalized protein content
+physio$Protein.ug.cm2 <- physio$Protein.conc.ug.ml *
+  physio$homogenate.ml / physio$surface.area.cm.2
+
+# Checking for normality and homoscedasticity
+shapiro.test(physio$Protein.ug.cm2) # not normal
+leveneTest(Protein.ug.cm2 ~ Treatment, data = physio) # not homogenious
+
+# Checking square-root transformation
+shapiro.test(sqrt(physio$Protein.ug.cm2)) #ok
+leveneTest(sqrt(Protein.ug.cm2) ~ Treatment, data = physio) # ok
+
+ggplot(physio, aes(x = sqrt(Protein.ug.cm2))) +
+  geom_density() +
+  mytheme
+
+# Linear mixed model
+model <- lmer(
+  sqrt(Protein.ug.cm2) ~ Treatment + (1 | genet_id),
+  data = physio
+)
+
+summary(model)
+anova(model)
+nobs(model)
+
+# Diagnostics
+plot(model)
+
+table(model.frame(model)$Treatment)
+levels(physio$Treatment)
+
+qqnorm(resid(model))
+qqline(resid(model))
+
+shapiro.test(resid(model))
+lme4::isSingular(model)
+
+# Post hoc Tukey comparisons
+emm <- emmeans(model, ~ Treatment)
+posthoc <- emmeans(
+  model, pairwise ~ Treatment, adjust = "tukey"
+)
+p_values <- as.data.frame(posthoc$contrasts)
+d <- p_values$p.value < 0.05
+Names <- gsub(" ", "", p_values$contrast)
+names(d) <- Names
+
+# Compact letter display
+letters <- multcompLetters(d)
+letters.df <- data.frame(letters$Letters)
+colnames(letters.df)[1] <- "Letter"
+letters.df$Treatment <- rownames(letters.df)
+placement <- physio %>%
+  group_by(Treatment) %>%
+  summarise(
+    Placement.Value = quantile(
+      Protein.ug.cm2, 0.75, na.rm = TRUE
+    )
+  )
+letters.df <- left_join(
+  letters.df, placement, by = "Treatment"
+)
+
+# SAVE ALL STATISTICS
+physio_results[["Protein_area"]] <- collect_lmm_stats(
+  model,
+  feature = "Host protein content per cm",
+  transformation = "Square root",
+  posthoc = posthoc
+)
+
+# Boxplot with letters
+protein.cm.anova <- ggplot(
+  physio, aes(y = Protein.ug.cm2, x = Treatment)
+) +
+  geom_boxplot_pattern(
+    aes(fill = Treatment, pattern = Treatment),
+    outlier.size = 0.5,
+    fatten = 0.5,
+    alpha = 1,
+    lwd = 0.4,
+    pattern_fill = "gray",
+    pattern_density = 0.08,
+    pattern_spacing = 0.02
+  ) +
+  scale_fill_manual(values = fill_colors) +
+  scale_pattern_manual(values = fill_patterns) +
+  labs(
+    y = expression("Normalized protein content (" * mu * "g " * cm^{-2} * ")"),
+    title = "Coral host protein content"
+  ) +
+  mytheme +
+  guides(fill = "none", pattern = "none") +
+  # scale_x_discrete(labels = c("10", "10→10", "10→40",
+  #                             "40", "40→40", "40→10")) +
+  geom_text(
+    data = letters.df,
+    aes(x = Treatment, y = Placement.Value, label = Letter),
+    inherit.aes = FALSE,
+    size = 3,
+    color = "black",
+    hjust = -0.5,
+    vjust = -0.8,
+    fontface = "italic"
+  )
+
+protein.cm.anova
+
 
 #### cell/cm ####
 # normality, homoscedasticity
@@ -152,7 +385,7 @@ ggplot(physio, aes(x = sqrt(cell.cm))) +
 
 # lmer
 # mixed model
-model <- lmer(sqrt(cell.cm) ~ Treatment + (1 | colony_id), data = physio)
+model <- lmer(sqrt(cell.cm) ~ Treatment + (1 | genet_id), data = physio)
 
 summary(model)
 anova(model)
@@ -183,6 +416,13 @@ placement <- physio %>%
 colnames(placement)[2] <- "Placement.Value"
 letters.df <- left_join(letters.df, placement) 
 
+# SAVE ALL STATISTICS
+physio_results[["Cell/cm"]] <- collect_lmm_stats(
+  model,
+  feature = "Symbiont cell density per surface area",
+  transformation = "Square root",
+  posthoc = posthoc
+)
 # boxplot with letters
 
 cellcm.anova <- ggplot(physio, aes(y = (cell.cm), x = Treatment)) +
@@ -219,7 +459,7 @@ ig_test(physio$chl.cell, method = "transf") # fit
 # GLMM with inverse gaussian family
 # trying two factors
 model <- glmer(
-  chl.cell ~ Treatment + (1 | colony_id),
+  chl.cell ~ Treatment + (1 | genet_id),
   data = physio,
   family = inverse.gaussian(link = "log")
 )
@@ -235,7 +475,7 @@ nobs(model)
 
 # reduced/null model
 model_reduced <- glmer(
-  chl.cell ~ 1 + (1 | colony_id),
+  chl.cell ~ 1 + (1 | genet_id),
   data = physio,
   family = inverse.gaussian(link = "log")
 )
@@ -262,6 +502,9 @@ colnames(placement)[2] <- "Placement.Value"
 letters.df <- left_join(letters.df, placement) 
 letters.df[6, 3] <- 21 # changing this position because of the outlier
 
+# SAVE STATISTICS
+# manually
+
 # boxplot with letters
 
 chlcell = ggplot(physio, aes(y = chl.cell, x = Treatment)) +
@@ -281,16 +524,17 @@ chlcell = ggplot(physio, aes(y = chl.cell, x = Treatment)) +
 chlcell
 ##### photophysiology #####
 
-fire.data <- read.csv("FIRe_tranplantation_exsitu_Nov2022_July2023.github_revision.csv")
+fire.data <- read.csv("FIRe_tranplantation_exsitu_Nov2022_July2023.github_revision_with_ids.csv")
 fire.data$Treatment = factor(fire.data$Treatment, levels = c("S", "SS", "SD", "D", "DD", "DS"))
 fire.data$Coral <- as.factor(fire.data$Coral)
-fire.data$coral_id <- paste(fire.data$coral.number, fire.data$origin, fire.data$Coral, sep = "_")
+#fire.data$coral_id <- paste(fire.data$coral.number, fire.data$origin, fire.data$Coral, sep = "_")
+fire.data$genet_id <- as.factor(fire.data$genet_id)
+fire.data$split_colony_id <- as.factor(fire.data$split_colony_id)
 fire.data <- na.omit(fire.data)
-
 # reduce dataset 
 fire <- fire.data %>%
   drop_na() %>%
-  group_by(coral.number, Treatment, Coral, coral_id) %>%
+  group_by(coral.number, Treatment, Coral, split_colony_id, genet_id) %>%
   summarise(
     `Fv.Fm` = mean(`Fv.Fm`, na.rm = TRUE),
     Sigma = mean(Sigma, na.rm = TRUE),
@@ -298,20 +542,20 @@ fire <- fire.data %>%
     p = mean(p, na.rm = TRUE),
     .groups = "drop"  # optional: ungroups the result
   )
-
-fire <- left_join(
-  fire,
-  physio %>%
-    dplyr::select(coral_id, colony_id) %>%
-    distinct(),
-  by = "coral_id"
-)
-
-fire[65, 9] <- "5_D_MF"
-fire[72, 9] <- "5_S_MF"
-fire[73, 9] <- "1_S_CC"
-fire[89, 9] <-  "3_D_CC"
-fire[90, 9] <- "5_D_CC"
+# 
+# fire <- left_join(
+#   fire,
+#   physio %>%
+#     dplyr::select(coral_id, colony_id) %>%
+#     distinct(),
+#   by = "coral_id"
+# )
+# 
+# fire[65, 9] <- "5_D_MF"
+# fire[72, 9] <- "5_S_MF"
+# fire[73, 9] <- "1_S_CC"
+# fire[89, 9] <-  "3_D_CC"
+# fire[90, 9] <- "5_D_CC"
   
 # checking the effect of location
 vars <- fire %>% dplyr::select(Fv.Fm, Sigma, Pmax.e.s, p)
@@ -327,10 +571,9 @@ leveneTest(Sigma~Treatment, d=fire) # heteroscedasticity of variance (p.value < 
 
 
 # lmer
-library(nlme)
 model_sigma <- lme(
   Sigma ~ Treatment,
-  random = ~1 | colony_id,
+  random = ~1 | genet_id,
   weights = varIdent(form = ~1 | Treatment),
   data = fire,
   method = "REML"
@@ -343,6 +586,20 @@ anova(model_sigma)
 plot(model_sigma)
 qqnorm(resid(model_sigma, type = "normalized"))
 qqline(resid(model_sigma, type = "normalized"))
+
+# Number of samples with non-missing Sigma values per treatment
+table(fire$Treatment[!is.na(fire$Sigma)])
+
+# Number of samples actually included in the model per treatment
+table(nlme::getData(model_sigma)$Treatment[
+  match(rownames(model_sigma$groups), rownames(nlme::getData(model_sigma)))
+])
+
+# Total number of samples in the model
+nobs(model_sigma)
+
+# Total number of random-effect levels (genet_id)
+length(unique(model_sigma$groups$genet_id))
 
 # posthoc Tukey comparisons
 
@@ -362,6 +619,7 @@ placement <- fire %>%
   summarise(quantile(Sigma, na.rm = TRUE)[4])
 colnames(placement)[2] <- "Placement.Value"
 letters.df <- left_join(letters.df, placement) 
+
 
 sigma = ggplot(fire, aes(y = Sigma, x = Treatment)) +
   geom_boxplot_pattern(
@@ -385,12 +643,10 @@ sigma
 shapiro.test((fire$Fv.Fm))  # data is not normal (p.value < 0.05)
 leveneTest(Fv.Fm~Treatment, d=fire) # heteroscedasticity of variance (p.value < 0.05)
 
-
-
 # lmer
 model_fvfm <- lme(
   Fv.Fm ~ Treatment,
-  random = ~1 | colony_id,
+  random = ~1 | genet_id,
   weights = varIdent(form = ~1 | Treatment),
   data = fire,
   method = "REML"
@@ -419,6 +675,7 @@ placement <- fire %>%
   summarise(quantile(Fv.Fm, na.rm = TRUE)[4])
 colnames(placement)[2] <- "Placement.Value"
 letters.df <- left_join(letters.df, placement) 
+
 
 # boxplot with letters
 # groups with the same letter are the same
@@ -451,12 +708,12 @@ descdist(fire$Pmax.e.s, boot = 1000)
 
 fire %>%
   arrange(desc(Pmax.e.s)) %>%
-  dplyr::select(coral_id, colony_id, Treatment, Pmax.e.s) %>%
+  dplyr::select(coral.number, genet_id, Treatment, Pmax.e.s) %>%
   head(10)
 
 model_pmax <- lme(
   log(Pmax.e.s) ~ Treatment,
-  random = ~1 | colony_id,
+  random = ~1 | genet_id,
   weights = varIdent(form = ~1 | Treatment),
   data = fire,
   method = "REML"
@@ -483,7 +740,7 @@ placement <- fire %>%
   summarise(quantile(Pmax.e.s, na.rm = TRUE)[4])
 colnames(placement)[2] <- "Placement.Value"
 letters.df <- left_join(letters.df, placement) 
-
+letters.df[6,3] <- 85
 
 Pmax = ggplot(fire, aes(y = Pmax.e.s, x = Treatment)) +
   geom_boxplot_pattern(
@@ -509,7 +766,7 @@ leveneTest(p~Treatment, d=fire) # heteroscedasticity
 # lmer
 model_fvfm <- lme(
   p ~ Treatment,
-  random = ~1 | colony_id,
+  random = ~1 | genet_id,
   weights = varIdent(form = ~1 | Treatment),
   data = fire,
   method = "REML"
@@ -539,6 +796,8 @@ placement <- fire %>%
 colnames(placement)[2] <- "Placement.Value"
 letters.df <- left_join(letters.df, placement) 
 
+
+
 p = ggplot(fire, aes(y = p, x = Treatment)) +
   geom_boxplot_pattern(
     aes(fill = Treatment, pattern = Treatment), outlier.size = 0.5, fatten = 0.5, alpha = 1,
@@ -556,103 +815,204 @@ p
 
 
 #### corallite density ####
-corallite <- read.csv('../Polyp_size.csv', stringsAsFactors = F)
+
+corallite <- read.csv("Polyp_size_with_ids.csv", stringsAsFactors = FALSE)
+
 str(corallite)
 
 # Set treatment order
-corallite$Treatment <- factor(corallite$Treatment, levels = c("SS", "SD", "DD", "DS"))
+corallite$Treatment <- factor(
+  corallite$Treatment,
+  levels = c("SS", "SD", "DD", "DS")
+)
 
-# Make coral number a factor
+# Make IDs factors
 corallite$Coral.number <- factor(corallite$Coral.number)
+corallite$genet_id <- factor(corallite$genet_id)
 
-corallite_dens <- na.omit(corallite)
+# Remove missing density measurements
+corallite_dens <- corallite %>%
+  filter(!is.na(Polyp.density.4_95.2mm)) %>%
+  droplevels()
 
-m_pois <- glm(
-  Polyp.density.4_95.2mm ~ Treatment,
+
+# Poisson GLMM
+m_pois <- glmer(
+  Polyp.density.4_95.2mm ~ Treatment + (1 | genet_id),
   data = corallite_dens,
   family = poisson(link = "log")
 )
 
 summary(m_pois)
 nobs(m_pois)
-dispersion <- sum(residuals(m_pois, type = "pearson")^2) / df.residual(m_pois)
+
+# Number of samples included in the model per treatment
+table(model.frame(m_pois)$Treatment)
+
+# Total number of samples
+nobs(m_pois)
+
+# Total number of random-effect levels (genet_id)
+lme4::ngrps(m_pois)
+
+# Number of random-effect levels per treatment
+model.frame(m_pois) %>%
+  group_by(Treatment) %>%
+  summarise(n = n(), n_genets = n_distinct(genet_id))
+
+# Random-effect variance
+VarCorr(m_pois)
+# Overall treatment effect
+drop1(m_pois, test = "Chisq")
+
+# Random-effect variance
+VarCorr(m_pois)
+isSingular(m_pois)
+
+
+# Diagnostics
+dispersion <- sum(
+  residuals(m_pois, type = "pearson")^2
+) / df.residual(m_pois)
+
 dispersion
 
-
-m_null <- glm(
-  Polyp.density.4_95.2mm ~ 1,
-  data = corallite_dens,
-  family = poisson(link = "log")
+# Post hoc Tukey comparisons
+emm_pois <- emmeans(
+  m_pois, ~ Treatment, type = "response"
 )
 
-anova(m_null, m_pois, test = "Chisq")
-
-emm_pois <- emmeans(m_pois, ~ Treatment, type = "response")
 emm_pois
-pairs(emm_pois)
 
-# boxplot with letters
-# groups with the same letter are the same
-# groups that are significantly different get different letters
+posthoc <- pairs(emm_pois, adjust = "tukey")
 
-corallite_density = ggplot(corallite_dens, aes(y = Polyp.density.4_95.2mm, x = Treatment)) +
+posthoc
+
+# SAVE ALL STATISTICS
+# manually
+
+# Boxplot
+corallite_density <- ggplot(
+  corallite_dens,
+  aes(y = Polyp.density.4_95.2mm, x = Treatment)
+) +
   geom_boxplot_pattern(
-    aes(fill = Treatment, pattern = Treatment), outlier.size = 0.5, fatten = 0.5, alpha = 1,
-    lwd = 0.4, pattern_fill = "gray", pattern_density = 0.08, pattern_spacing = 0.02) +
+    aes(fill = Treatment, pattern = Treatment),
+    outlier.size = 0.5, fatten = 0.5, alpha = 1,
+    lwd = 0.4, pattern_fill = "gray",
+    pattern_density = 0.08, pattern_spacing = 0.02
+  ) +
   scale_fill_manual(values = fill_colors) +
   scale_pattern_manual(values = fill_patterns) +
-  labs(y="Number of polyps per 5 mm²") +
+  labs(y = "Number of polyps per 5 mm²") +
   mytheme +
-  guides(fill = FALSE, pattern = FALSE) 
-corallite_density
+  guides(fill = "none", pattern = "none")
 
+corallite_density
 
 #### corallite diameter ####
 
-corallite <- read.csv('../Polyp_size_260526.csv', stringsAsFactors = F)
+
+corallite <- read.csv(
+  "Polyp_size_260526_with_ids.csv",
+  stringsAsFactors = FALSE
+)
+
 str(corallite)
 
 # Set treatment order
-corallite$Treatment <- factor(corallite$Treatment, levels = c("SS", "SD", "DD", "DS"))
+corallite$Treatment <- factor(
+  corallite$Treatment,
+  levels = c("SS", "SD", "DD", "DS")
+)
 
-# Make coral number a factor
+# Make IDs factors
 corallite$Coral.number <- factor(corallite$Coral.number)
+corallite$genet_id <- factor(corallite$genet_id)
 
+
+# Checking normality and homoscedasticity
 hist(corallite$Corallite.Diameter.mm)
-shapiro.test(corallite$Corallite.Diameter.mm) # not normal but we'll check residuals after
-leveneTest(Corallite.Diameter.mm~Treatment, d=corallite) # heteroscedasticity
 
-shapiro.test(log(corallite$Corallite.Diameter.mm)) # not normal but we'll check residuals after
-leveneTest(log(Corallite.Diameter.mm)~Treatment, d=corallite) # heteroscedasticity
+shapiro.test(corallite$Corallite.Diameter.mm)
 
-# Linear Mixed-Effects Models, diff polyps = random effect
-
-model_corallite_log <- lmer(
-  log(Corallite.Diameter.mm) ~ Treatment + (1 | Coral.number),
+leveneTest(
+  Corallite.Diameter.mm ~ Treatment,
   data = corallite
 )
 
+
+# Checking log transformation
+shapiro.test(log(corallite$Corallite.Diameter.mm))
+
+leveneTest(
+  log(Corallite.Diameter.mm) ~ Treatment,
+  data = corallite
+)
+
+
+# Linear mixed-effects model
+model_corallite_log <- lmerTest::lmer(
+  log(Corallite.Diameter.mm) ~ Treatment +
+    (1 | genet_id) +
+    (1 | Coral.number),
+  data = corallite,
+  REML = TRUE
+)
+
+
+# Model statistics
+summary(model_corallite_log)
+anova(model_corallite_log)
+nobs(model_corallite_log)
+
+# Random-effect variance
+VarCorr(model_corallite_log)
+
+# Check singularity
+isSingular(model_corallite_log)
+
+
+# Diagnostics
 shapiro.test(resid(model_corallite_log))
 
 qqnorm(resid(model_corallite_log))
 qqline(resid(model_corallite_log))
 
 plot(model_corallite_log)
-anova(model_corallite_log)
-nobs(model_corallite_log)
-# not significant
 
 
-corallite_plot <- ggplot(corallite, aes(y = (Corallite.Diameter.mm), x = Treatment)) +
+# Post hoc Tukey comparisons
+emm <- emmeans(model_corallite_log, ~ Treatment)
+
+posthoc <- emmeans(
+  model_corallite_log,
+  pairwise ~ Treatment,
+  adjust = "tukey"
+)
+
+posthoc
+
+
+
+
+# Boxplot
+corallite_plot <- ggplot(
+  corallite,
+  aes(y = Corallite.Diameter.mm, x = Treatment)
+) +
   geom_boxplot_pattern(
-    aes(fill = Treatment, pattern = Treatment), outlier.size = 0.5, fatten = 0.5, alpha = 1,
-    lwd = 0.4, pattern_fill = "gray", pattern_density = 0.08, pattern_spacing = 0.02) +
+    aes(fill = Treatment, pattern = Treatment),
+    outlier.size = 0.5, fatten = 0.5, alpha = 1,
+    lwd = 0.4, pattern_fill = "gray",
+    pattern_density = 0.08, pattern_spacing = 0.02
+  ) +
   scale_fill_manual(values = fill_colors) +
   scale_pattern_manual(values = fill_patterns) +
-  #labs(y= "mm", title = "Skeletal extension rate")+
-  labs(y= "mm")+
+  labs(y = "mm") +
   mytheme +
-  guides(fill = FALSE, pattern = FALSE) 
+  guides(fill = "none", pattern = "none")
+
 corallite_plot
 
 
@@ -677,12 +1037,12 @@ corallite_combined <-
 
 
 
-# ggsave("5/corallite_all.jpg", corallite_combined,  width = 8, height = 4)
-# ggsave("5/corallite_all.pdf", corallite_combined,  width = 8, height = 4)
-
+# ggsave("corallite_all.jpg", corallite_combined,  width = 8, height = 4)
+# ggsave("corallite_all.pdf", corallite_combined,  width = 8, height = 4)
+# 
 
 ggsave(
-  "/home/gospozha/haifa/cayman/manuscript/revision/figs/combined_figS5.pdf",
+  "combined_figS5.pdf",
   plot = corallite_combined,
   width = 18.4,
   height = 9,
@@ -691,36 +1051,85 @@ ggsave(
   useDingbats = FALSE
 )
 ggsave(
-  "/home/gospozha/haifa/cayman/manuscript/revision/figs/combined_figS5.jpg",
+  "combined_figS5.jpg",
   plot = corallite_combined,
   width = 18.4,
   height = 9,
   units = "cm",
   device = "jpg"
 )
+
+# combine with thickness and porosity
+# Load microCT plots
+microct_dir <- "~/haifa/cayman/P.astreoides_physiology/microCT/Ranalysis/output"
+
+p_thickness <- readRDS(file.path(microct_dir, "p_thickness.rds"))
+p_porosity <- readRDS(file.path(microct_dir, "p_porosity.rds"))
+
+# Common theme for all four panels
+skeletal_theme <- theme(
+  plot.tag = element_text(face = "bold", size = 9),
+  plot.title = element_blank(),
+  axis.title.x = element_blank(),
+  axis.title.y = element_text(size = 8, colour = "black"),
+  axis.text.x = element_text(size = 6, colour = "black"),
+  axis.text.y = element_text(size = 6, colour = "black"),
+  legend.title = element_text(size = 8),
+  legend.text = element_text(size = 7),
+  legend.position = "none",
+  text = element_text(size = 7),
+  panel.grid.major = element_line(colour = "grey90"),
+  panel.grid.minor = element_line(colour = "grey95"),
+  panel.border = element_rect(colour = "grey40", linewidth = 0.5),
+  plot.margin = margin(5, 5, 5, 5)
+)
+
+# Combine plots
+combined_skeletal <- (
+  (corallite_plot | corallite_density) /
+    (p_thickness | p_porosity)
+) +
+  plot_annotation(tag_levels = "A") &
+  skeletal_theme
+
+combined_skeletal
+
+# Save PDF
+ggsave(
+  "combined_figS5_skeletal.pdf",
+  plot = combined_skeletal,
+  width = 18.4,
+  height = 18,
+  units = "cm",
+  device = "pdf",
+  useDingbats = FALSE
+)
+
+# Save JPG
+ggsave(
+  "combined_figS5_skeletal.jpg",
+  plot = combined_skeletal,
+  width = 18.4,
+  height = 18,
+  units = "cm",
+  dpi = 600,
+  bg = "white"
+)
 #### growth ####
 
-growth <- read.csv('../Alizarin-mark/growth_revision.csv', stringsAsFactors = F)
+growth <- read.csv('growth_revision_with_ids.csv', stringsAsFactors = F)
 str(growth)
 growth$condition = factor(growth$condition, levels = c("SS", "SD", "DD", "DS"))
 #growth$Coral <- as.factor(growth$Coral)
-growth$coral_id <- paste(growth$sample, growth$origin, growth$site, sep = "_")
-
-growth <- left_join(
-  growth,
-  physio %>%
-    dplyr::select(coral_id, colony_id) %>%
-    distinct(),
-  by = "coral_id"
-)
-
+growth$split_colony_id <- as.factor(growth$split_colony_id)
+growth$genet_id <- as.factor(growth$genet_id)
 
 shapiro.test(sqrt(growth$size)) # data is normal (p.value > 0.05)
 leveneTest(sqrt(size)~condition,d=growth)  # no heteroscedasticity of variance (p.value > 0.05)
 
 # lmer
 # mixed model
-model <- lmer(sqrt(size) ~ condition + (1 | colony_id), data = growth)
+model <- lmer(sqrt(size) ~ condition + (1 | genet_id), data = growth)
 
 summary(model)
 anova(model)
@@ -751,6 +1160,7 @@ placement <- growth %>%
 colnames(placement)[2] <- "Placement.Value"
 letters.df <- left_join(letters.df, placement) 
 
+
 # boxplot with letters
 # groups with the same letter are not significantly different
 # groups that are significantly different get different letters
@@ -772,63 +1182,153 @@ growthplot <- ggplot(growth, aes(y = (size), x = condition)) +
 growthplot
 
 
-ggsave("5/growth.jpg", growthplot,  width = 6, height = 6)
-ggsave("5/growth.pdf", growthplot,  width = 6, height = 6)
+#ggsave("5/growth.jpg", growthplot,  width = 6, height = 6)
+#ggsave("5/growth.pdf", growthplot,  width = 6, height = 6)
 
 # growth in cm/year
+#### Skeletal extension rate (cm/year) ####
+
+growth <- read.csv(
+  "growth_revision_with_ids.csv",
+  stringsAsFactors = FALSE
+)
+
+str(growth)
+
+# Set treatment order
+growth$condition <- factor(
+  growth$condition,
+  levels = c("SS", "SD", "DD", "DS")
+)
+
+growth$split_colony_id <- factor(growth$split_colony_id)
+growth$genet_id <- factor(growth$genet_id)
+
+
+# Convert growth from mm to cm/year
 year_fraction <- 230 / 365
-year_fraction
+
 growth$growth_cm_yr <- (growth$size / 10) / year_fraction
 
-shapiro.test(sqrt(growth$growth_cm_yr)) # data is normal (p.value > 0.05)
-leveneTest(sqrt(growth_cm_yr)~condition,d=growth)  # no heteroscedasticity of variance (p.value > 0.05)
 
-# performing anova + Tukey post-hoc 
-growth <- na.omit(growth)
-model <- lm(data = growth, sqrt(growth_cm_yr) ~ condition)
-# checking summary and plots
+# Checking normality and homoscedasticity
+shapiro.test(growth$growth_cm_yr)
+
+leveneTest(growth_cm_yr ~ condition, data = growth)
+
+
+# Square-root transformation
+shapiro.test(sqrt(growth$growth_cm_yr))
+
+leveneTest(sqrt(growth_cm_yr) ~ condition, data = growth)
+
+
+# Linear mixed-effects model
+model <- lmerTest::lmer(
+  sqrt(growth_cm_yr) ~ condition + (1 | genet_id),
+  data = growth,
+  REML = TRUE
+)
+
+
+# Model statistics
 summary(model)
-
-#plot(model) # Q-Q plots - checking for heteroscedasticity of residuals - look very good
-# data is ok for anova
 anova(model)
+nobs(model)
 
-# posthoc test - pairwise comparisons (Tukey test)
-posthoc <- TukeyHSD(aov(model))
-posthoc$condition # the table of pairwise comparisons
-# assigning letters to groups ("compact letter display")
-letters <- multcompLetters4(aov(model), posthoc) 
-# creating df of letters and their positions to add them to the plot
-letters.df <- data.frame(letters$condition$Letters)
-colnames(letters.df)[1] <- "Letter" 
-letters.df$condition <- rownames(letters.df) 
-placement <- growth %>% 
+VarCorr(model)
+isSingular(model)
+
+
+# Diagnostics
+plot(model)
+
+qqnorm(resid(model))
+qqline(resid(model))
+
+shapiro.test(resid(model))
+
+table(model.frame(model)$condition)
+
+
+# Post hoc Tukey comparisons
+emm <- emmeans(model, ~ condition)
+
+posthoc <- emmeans(
+  model,
+  pairwise ~ condition,
+  adjust = "tukey"
+)
+
+posthoc
+
+p_values <- as.data.frame(posthoc$contrasts)
+
+d <- p_values$p.value < 0.05
+Names <- gsub(" ", "", p_values$contrast)
+names(d) <- Names
+
+
+# Compact letter display
+letters <- multcompLetters(d)
+
+letters.df <- data.frame(letters$Letters)
+colnames(letters.df)[1] <- "Letter"
+
+letters.df$condition <- rownames(letters.df)
+
+placement <- growth %>%
   group_by(condition) %>%
-  summarise(quantile(growth_cm_yr)[4])
-colnames(placement)[2] <- "Placement.Value"
-letters.df <- left_join(letters.df, placement)
+  summarise(
+    Placement.Value = quantile(
+      growth_cm_yr, 0.75, na.rm = TRUE
+    ),
+    .groups = "drop"
+  )
 
-# boxplot with letters
-# groups with the same letter are not significantly different
-# groups that are significantly different get different letters
+letters.df <- left_join(
+  letters.df, placement, by = "condition"
+)
 
-growthplot <- ggplot(growth, aes(y = (growth_cm_yr), x = condition)) +
+
+# Boxplot with letters
+growthplot <- ggplot(
+  growth, aes(y = growth_cm_yr, x = condition)
+) +
   geom_boxplot_pattern(
-    aes(fill = condition, pattern = condition), outlier.size = 0.5, fatten = 0.5, alpha = 1,
-    lwd = 0.4, pattern_fill = "gray", pattern_density = 0.08, pattern_spacing = 0.02) +
+    aes(fill = condition, pattern = condition),
+    outlier.size = 0.5,
+    fatten = 0.5,
+    alpha = 1,
+    lwd = 0.4,
+    pattern_fill = "gray",
+    pattern_density = 0.08,
+    pattern_spacing = 0.02
+  ) +
   scale_fill_manual(values = fill_colors) +
   scale_pattern_manual(values = fill_patterns) +
-  #labs(y= "mm", title = "Skeletal extension rate")+
-  labs(y=  expression(cm~yr^{-1})) +
+  labs(y = expression(cm~yr^{-1})) +
   mytheme +
-  guides(fill = FALSE, pattern = FALSE) +
-  # scale_x_discrete(labels = c("10→10", "10→40", "40→40", "40→10" ))+
-  geom_text(data = letters.df, aes(x = condition, y = Placement.Value, label = Letter),
-            size = 3, color = "black", hjust = -0.5, vjust = -0.8, fontface = "italic")
+  guides(fill = "none", pattern = "none") +
+  # scale_x_discrete(labels = c("10→10", "10→40",
+  #                            "40→40", "40→10")) +
+  geom_text(
+    data = letters.df,
+    aes(x = condition, y = Placement.Value, label = Letter),
+    inherit.aes = FALSE,
+    size = 3,
+    color = "black",
+    hjust = -0.5,
+    vjust = -0.8,
+    fontface = "italic"
+  )
 
 growthplot
-ggsave("5/growth_cm_year.jpg", growthplot,  width = 4, height = 4)
-ggsave("5/growth_cm_year.pdf", growthplot,  width = 4, height = 4)
+
+ggsave("growth_cm_yr.jpg", growthplot,
+        width = 4, height = 4)
+ggsave("growth_cm_yr.pdf", growthplot,
+       width = 4, height = 4)
 
 # average and sd
 
@@ -842,9 +1342,30 @@ summary_growth <- growth %>%
 
 summary_growth
 
+growth_summary <- growth %>%
+  group_by(condition) %>%
+  summarise(
+    n = sum(!is.na(growth_cm_yr)),
+    Mean = mean(growth_cm_yr, na.rm = TRUE),
+    SD = sd(growth_cm_yr, na.rm = TRUE),
+    SE = SD / sqrt(n),
+    Median = median(growth_cm_yr, na.rm = TRUE),
+    Q1 = quantile(growth_cm_yr, 0.25, na.rm = TRUE),
+    Q3 = quantile(growth_cm_yr, 0.75, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+growth_summary
+
+write.csv(
+  growth_summary,
+  "Growth_descriptive_statistics.csv",
+  row.names = FALSE
+)
+
 
 # band in mm, combine
-model <- lmer(sqrt(band) ~ condition + (1 | colony_id), data = growth)
+model <- lmer(sqrt(band) ~ condition + (1 | genet_id), data = growth)
 
 summary(model)
 anova(model)
@@ -927,64 +1448,49 @@ summary_growth <- growth %>%
 
 summary_growth
 
-# band in cm/year
-year_fraction <- 230 / 365
-year_fraction
-growth$band_cm_yr <- (growth$rest / 10) / year_fraction
-
-shapiro.test(sqrt(growth$band_cm_yr)) # data is normal (p.value > 0.05)
-leveneTest(sqrt(band_cm_yr)~condition,d=growth)  # no heteroscedasticity of variance (p.value > 0.05)
-
-# performing anova + Tukey post-hoc 
-growth <- na.omit(growth)
-model <- lm(data = growth, sqrt(band_cm_yr) ~ condition)
-# checking summary and plots
-summary(model)
-
-#plot(model) # Q-Q plots - checking for heteroscedasticity of residuals - look very good
-# data is ok for anova
-anova(model)
-
-# posthoc test - pairwise comparisons (Tukey test)
-posthoc <- TukeyHSD(aov(model))
-posthoc$condition # the table of pairwise comparisons
-# assigning letters to groups ("compact letter display")
-letters <- multcompLetters4(aov(model), posthoc) 
-# creating df of letters and their positions to add them to the plot
-letters.df <- data.frame(letters$condition$Letters)
-colnames(letters.df)[1] <- "Letter" 
-letters.df$condition <- rownames(letters.df) 
-placement <- growth %>% 
-  group_by(condition) %>%
-  summarise(quantile(band_cm_yr)[4])
-colnames(placement)[2] <- "Placement.Value"
-letters.df <- left_join(letters.df, placement)
-
-# boxplot with letters
-# groups with the same letter are not significantly different
-# groups that are significantly different get different letters
-
-growthplot <- ggplot(growth, aes(y = (band_cm_yr), x = condition)) +
-  geom_boxplot_pattern(
-    aes(fill = condition, pattern = condition), outlier.size = 0.5, fatten = 0.5, alpha = 1,
-    lwd = 0.4, pattern_fill = "gray", pattern_density = 0.08, pattern_spacing = 0.02) +
-  scale_fill_manual(values = fill_colors) +
-  scale_pattern_manual(values = fill_patterns) +
-  #labs(y= "mm", title = "Alizarin")+
-  labs(y=  expression(cm~yr^{-1})) +
-  mytheme +
-  guides(fill = FALSE, pattern = FALSE) +
-  # scale_x_discrete(labels = c("10→10", "10→40", "40→40", "40→10" ))+
-  geom_text(data = letters.df, aes(x = condition, y = Placement.Value, label = Letter),
-            size = 3, color = "black", hjust = -0.5, vjust = -0.8, fontface = "italic")
-
-growthplot
-ggsave("5/band_cm_year.jpg", growthplot,  width = 4, height = 4)
-ggsave("5/band_cm_year.pdf", growthplot,  width = 4, height = 4)
-
-
 
 #### combining plots ####
+
+
+combined_phys <- (
+  (protein.anova | protein.cm.anova) /
+    (cellcm.anova | chlcell) /
+    (FvFm | Pmax) /
+    (sigma | p)
+) +
+  plot_annotation(tag_levels = "A") &
+  theme(
+    plot.tag = element_text(face = "bold", size = 9),
+    plot.title = element_blank(),
+    axis.title = element_text(size = 8),
+    axis.text = element_text(size = 6),
+    legend.title = element_text(size = 8),
+    legend.text = element_text(size = 7),
+    text = element_text(size = 7)
+  )
+
+combined_phys
+
+ggsave(
+  "combined_figS6.pdf",
+  plot = combined_phys,
+  width = 18.4,
+  height = 21,
+  units = "cm",
+  device = "pdf",
+  useDingbats = FALSE
+)
+
+ggsave(
+  "combined_figS6.jpg",
+  plot = combined_phys,
+  width = 18.4,
+  height = 21,
+  units = "cm",
+  device = "jpg",
+  dpi = 600
+)
+
 
 combined_phys <- (
   protein.anova | cellcm.anova | chlcell) / (FvFm | Pmax )/( sigma | p)  +
@@ -1024,6 +1530,19 @@ ggsave(
 # ggsave("~/haifa/cayman/P.astreoides_physiology/github3/5/combined3_notitles_revision.pdf", combined_phys, width = 9, height =11)
 
 
+#### extract statistics ####
+
+statistics_full <- bind_rows(
+  lapply(physio_results, function(x) x$statistics)
+)
+
+View(statistics_full)
+
+write.csv(
+  statistics_full,
+  "Physiology_statistics_LMM.csv",
+  row.names = FALSE
+)
 #### normalizing data before pca ####
 joined_df <- full_join(physio, fire, by = c("coral.number", "Treatment", "Coral"))
 
@@ -1407,7 +1926,7 @@ infl %>%
 load
 
 #### loadings July ####
-# loadings
+# loadings (RUN after corresponding RCA)
 infl <- data.frame(
   Variable = rownames(loadings_physio),
   PC1 = loadings_physio[,1],
@@ -1718,141 +2237,162 @@ perm.partemp$group <- interaction(
 
 disp_group <- betadisper(dist_sc, perm.partemp$group)
 permutest(disp_group, permutations = 999)
-#### survival  ####
 
-surv <- read.csv("../NSF_transplant_survival.csv", stringsAsFactors = FALSE)
+#### Survival analysis ####
+
+surv <- read.csv("Porites_survival.csv", stringsAsFactors = FALSE)
 
 surv <- surv %>%
   mutate(
     Treatment = factor(Treatment, levels = c("SS", "SD", "DD", "DS")),
-    Site      = factor(Site),
-    Status    = factor(Status),
-    Dead      = ifelse(Status %in% c("D"), 1L, 0L)
+    Site = factor(Site),
+    genet_id = factor(genet_id),
+    Dead = case_when(Survival == "dead" ~ 1L,
+                     Survival == "alive" ~ 0L,
+                     TRUE ~ NA_integer_)
   )
 
-print(table(surv$Site, surv$Treatment, surv$Dead))
+# Check survival and mortality across treatments and sites
+table(surv$Site, surv$Treatment, surv$Survival)
+table(surv$Survival, surv$Dead, useNA = "ifany")
 
-## Quick global tests (within site) + effect sizes
-tab_site <- split(surv, surv$Site)
+# Binomial GLMM accounting for split-colony dependence and known clonality
+m_surv <- glmer(Dead ~ Treatment + Site + (1 | genet_id),
+                data = surv, family = binomial(link = "logit"))
 
-chisq_or_fisher <- function(df) {
-  tt <- table(df$Treatment, df$Dead)
-  # if any expected cell < 5, use Fisher (safe default)
-  if (any(chisq.test(tt)$expected < 5)) {
-    out <- fisher.test(tt)
-    list(test="Fisher", p.value=out$p.value, odds.ratio=unname(out$estimate))
-  } else {
-    out <- chisq.test(tt)
-    list(test="Chi-square", p.value=out$p.value)
-  }
-}
+summary(m_surv)
 
-by_site_tests <- lapply(tab_site, chisq_or_fisher)
-print(by_site_tests)
-## Quick global tests (within site) + effect sizes
-tab_site <- split(surv, surv$Site)
+# Overall effects of treatment and site
+drop1(m_surv, test = "Chisq")
 
-chisq_or_fisher <- function(df) {
-  tt <- table(df$Treatment, df$Dead)
-  # if any expected cell < 5, use Fisher (safe default)
-  if (any(chisq.test(tt)$expected < 5)) {
-    out <- fisher.test(tt)
-    list(test="Fisher", p.value=out$p.value, odds.ratio=unname(out$estimate))
-  } else {
-    out <- chisq.test(tt)
-    list(test="Chi-square", p.value=out$p.value)
-  }
-}
+# Random-effect variance and singularity
+VarCorr(m_surv)
+isSingular(m_surv)
 
-by_site_tests <- lapply(tab_site, chisq_or_fisher)
-print(by_site_tests)
-#$`Coral City`$p.value
-#[1] 0.1667579
+# Sample sizes and random-effect levels
+nobs(m_surv)
+table(model.frame(m_surv)$Treatment)
+table(model.frame(m_surv)$Site, model.frame(m_surv)$Treatment)
+lme4::ngrps(m_surv)
 
-#$`Martha's Finyard`$p.value
-#[1] 0.03311941
-
-## Logistic regression with Treatment * Site (binomial)
-m_glm <- glm(Dead ~ Treatment * Site, data = surv, family = binomial())
-summary(m_glm)
-
-## Type-II/III tests for main effects + interaction
-car::Anova(m_glm, type = 2)  # robust default; switch to type=3 if you prefer
-
-m_glm2 <- glm(Dead ~ Treatment + Site, data = surv, family = binomial())
-summary(m_glm2)
-
-## Type-II/III tests for main effects + interaction
-car::Anova(m_glm2, type = 2)  # robust default; switch to type=3 if you prefer
-
-AIC(m_glm, m_glm2)
-
-# exclude interaction
-emm_trt <- emmeans(m_glm2, ~ Treatment)
-
+# Post hoc Tukey comparisons between treatments
+emm_trt <- emmeans(m_surv, ~ Treatment)
 pairs_trt <- pairs(emm_trt, adjust = "tukey")
 pairs_trt
 
-emm_site <- emmeans(m_glm2, ~ Site)
+# Estimated mortality probabilities
+summary(emm_trt, type = "response")
 
-pairs_site <- pairs(emm_site, adjust = "tukey")
+# Site comparison
+emm_site <- emmeans(m_surv, ~ Site)
+pairs_site <- pairs(emm_site)
 pairs_site
 
+summary(emm_site, type = "response")
 
-# Prepare data with percentages
+# Save statistics
+survival_stats <- as.data.frame(drop1(m_surv, test = "Chisq"))
+write.csv(survival_stats, "Survival_statistics.csv")
+write.csv(as.data.frame(pairs_trt), "Survival_posthoc.csv", row.names = FALSE)
+saveRDS(m_surv, "Survival_GLMM.rds")
+
+#### Survival plot ####
+
+# Prepare data with observed survival percentages
 plot_data <- surv %>%
-  dplyr::count(Site, Treatment, Dead, name = "N") %>%
-  dplyr::group_by(Site, Treatment) %>%
-  dplyr::mutate(Percent = 100 * N / sum(N),
-                Status = ifelse(Dead == 1, "Dead", "Alive"))
-
-# Patterns 
-fill_patterns <- c(
-  "S"       = "none",
-  "SS"    = "circle",
-  "SD"    = "stripe",   # pattern like 10→10
-  "D"       = "none",
-  "DD"    = "stripe",
-  "DS"    = "circle" # pattern like 40→40
-)
-
-# Basic stacked barplot
-plot_data <- plot_data %>%
+  filter(!is.na(Dead)) %>%
+  count(Site, Treatment, Dead, name = "N") %>%
+  group_by(Site, Treatment) %>%
+  mutate(Percent = 100 * N / sum(N),
+         Status = ifelse(Dead == 1, "Dead", "Alive")) %>%
+  ungroup() %>%
   mutate(
+    Site = factor(Site, levels = c("CC", "MF"),
+                  labels = c("Coral City", "Martha's Finyard")),
     fill_color = case_when(
       Status == "Dead" ~ "gray30",
-      Treatment == "SS" & Status == "Alive" ~ "#f75f55",
-      Treatment == "DS" & Status == "Alive" ~ "#00A9FF",
-      Treatment == "DD" & Status == "Alive" ~ "#00A9FF",
-      Treatment == "SD" & Status == "Alive" ~ "#f75f55",
+      Treatment %in% c("SS", "SD") & Status == "Alive" ~ "#f75f55",
+      Treatment %in% c("DD", "DS") & Status == "Alive" ~ "#00A9FF"
     )
   )
 
-s <- ggplot(plot_data, aes(x = Treatment, y = Percent, 
+# Patterns
+fill_patterns <- c("S" = "none", "SS" = "circle", "SD" = "stripe",
+                   "D" = "none", "DD" = "stripe", "DS" = "circle")
+
+# Stacked barplot
+s <- ggplot(plot_data, aes(x = Treatment, y = Percent,
                            fill = fill_color, pattern = Treatment)) +
-  geom_bar_pattern(stat = "identity",
-                   aes(group = Status),
-                   pattern_density = 0.08,
-                   pattern_spacing = 0.02,
-                   pattern_fill = "grey",
-                   color = "gray30") +
+  geom_bar_pattern(stat = "identity", aes(group = Status),
+                   pattern_density = 0.08, pattern_spacing = 0.02,
+                   pattern_fill = "grey", color = "gray30") +
   facet_wrap(~ Site, ncol = 2) +
-  scale_fill_identity() +  # Use raw hex colors, no scale mapping
+  scale_fill_identity() +
   scale_pattern_manual(values = fill_patterns) +
-  ylab("") +
-  xlab("") +
-  #ggtitle("Survival rate (Alive/Dead)") +
-  #scale_x_discrete(labels = c("10→10", "10→40", "40→40", "40→10")) +
+  labs(x = "", y = "") +
+  # scale_x_discrete(labels = c("10→10", "10→40", "40→40", "40→10")) +
   theme_minimal() +
-  geom_text(
-    aes(label = paste0(round(Percent, 1), "%"), group = Status),
-    position = position_stack(vjust = 0.5),
-    size = 3.7, color = "white"
-  ) +
-  guides(pattern = "none")  
+  geom_text(aes(label = paste0(round(Percent, 1), "%"), group = Status),
+            position = position_stack(vjust = 0.5),
+            size = 3.7, color = "white") +
+  guides(pattern = "none")
+
 s
-ggsave("~/haifa/cayman/P.astreoides_physiology/github3/5/survival_horiz2.jpg", s, width = 8, height = 5)
-ggsave("~/haifa/cayman/P.astreoides_physiology/github3/5/survival_horiz2.pdf", s, width = 8, height = 5)
 
+# Save figure
+ggsave("survival_horiz2.jpg",
+       s, width = 8, height = 5, dpi = 600)
 
+ggsave("survival_horiz2.pdf",
+       s, width = 8, height = 5, useDingbats = FALSE)
 
+#### Survival counts and confidence intervals ####
+
+survival_summary <- model.frame(m_surv) %>%
+  group_by(Site, Treatment) %>%
+  summarise(n = n(), Alive = sum(Dead == 0), Dead_n = sum(Dead == 1),
+            Survival_percent = 100 * Alive / n, .groups = "drop") %>%
+  rowwise() %>%
+  mutate(CI_lower = 100 * binom.test(Alive, n)$conf.int[1],
+         CI_upper = 100 * binom.test(Alive, n)$conf.int[2]) %>%
+  ungroup()
+
+survival_summary
+
+write.csv(survival_summary, "Survival_counts_CI.csv", row.names = FALSE)
+
+#### Effect sizes with cluster-bootstrap confidence intervals ####
+
+dat <- model.frame(m_surv)
+
+risk_diff <- function(dat) {
+  rates <- with(dat, tapply(Dead, list(Site, Treatment), mean))
+  c(DS_vs_DD = mean(rates[, "DS"] - rates[, "DD"]),
+    SD_vs_SS = mean(rates[, "SD"] - rates[, "SS"]),
+    MF_vs_CC = mean(rates["MF", ] - rates["CC", ]))
+}
+
+# Observed effect sizes
+observed <- risk_diff(dat)
+
+# Resample clonality-adjusted colony identities
+clusters <- split(dat, dat$genet_id, drop = TRUE)
+
+set.seed(123)
+
+boot_results <- replicate(5000, {
+  boot_data <- bind_rows(sample(clusters, length(clusters), replace = TRUE))
+  risk_diff(boot_data)
+})
+
+# Effect sizes and 95% confidence intervals in percentage points
+effect_sizes <- data.frame(
+  Comparison = names(observed),
+  Risk_difference = 100 * observed,
+  CI_lower = 100 * apply(boot_results, 1, quantile, 0.025, na.rm = TRUE),
+  CI_upper = 100 * apply(boot_results, 1, quantile, 0.975, na.rm = TRUE)
+)
+
+effect_sizes
+
+write.csv(effect_sizes, "Survival_effect_sizes.csv", row.names = FALSE)

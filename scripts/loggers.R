@@ -175,15 +175,15 @@ process_par_file <- function(filename, source_label, linetype_value, color_value
 }
 
 
-# Process all four files (12:00–13:00)
+# Process all four files (12:00–14:00)
 df1 <- process_par_file("CC_10m_PAR.xlsx", "Coral City, 10m", 'solid', '#f75f55', 12, 14)
 df2 <- process_par_file("CC_40m_PAR.xlsx", "Coral City, 40m", 'solid', "#00A9FF", 12, 14)
 df3 <- process_par_file("MF_10m_PAR.xlsx", "Martha’s Finyard, 10m", 'twodash', "#f75f55", 12, 14)
 df4 <- process_par_file("MF_40m_PAR.xlsx", "Martha’s Finyard, 40m", 'twodash', "#00A9FF", 12, 14)
 
 # Process all four files
-df5 <- process_par_file("PAR_12m_July22_Sept22.xlsx", "Martha’s Finyard, 10m", 'twodash', "#f75f55", 12, 13)
-df6 <- process_par_file("PAR_36m_july22_Sept22.xlsx", "Martha’s Finyard, 40m", 'twodash', "#00A9FF", 12, 13)
+df5 <- process_par_file("PAR_12m_July22_Sept22.xlsx", "Martha’s Finyard, 10m", 'twodash', "#f75f55", 12, 14)
+df6 <- process_par_file("PAR_36m_july22_Sept22.xlsx", "Martha’s Finyard, 40m", 'twodash', "#00A9FF", 12, 14)
 
 # Combine them
 all_data2 <- bind_rows( df5, df6)
@@ -197,7 +197,7 @@ PAR_midday <- ggplot(all_data, aes(x = date, y = midday_mean_PAR, color = Locati
   scale_x_date(date_labels = "%m/%y", date_breaks = "1 month") +
   labs(title = "Midday average PAR",
        x = "Date (MM/YY)",
-       y = "PAR (µmol/(s·m²))") +
+       y = expression(PAR~(mu*mol~m^{-2}~s^{-1}))) +
   theme_minimal(base_size = 10) +
   theme(axis.text.x = element_text(angle = 45, hjust = 1))
 
@@ -245,25 +245,49 @@ mean_par_nov <- par_nov %>%
 
 # View result
 print(mean_par_nov)
+
+
 # Location         Depth mean_PAR
 # <chr>            <chr>    <dbl>
 #   1 Martha’s Finyard 10m       455.
 # 2 Martha’s Finyard 40m       190.
+restore_location <- function(dat) {
+  if ("Depth" %in% names(dat)) {
+    dat <- tidyr::unite(
+      dat, "Location", Location, Depth, sep = ", "
+    )
+  }
+  dat
+}
 
+all_data <- restore_location(all_data)
+all_data2 <- restore_location(all_data2)
+all_temp2 <- restore_location(all_temp2)
 #### joining data from winter and summer ####
 all_data
 all_data2
 all_data3 <- bind_rows( all_data, all_data2)
 
 
-gap_start <- as.Date("2022-09-22")
-gap_end   <- as.Date("2023-03-13")
+# Keep historical data in the figure, but determine the actual monitoring gap
+# from both variables rather than deleting observations using fixed dates.
+all_temp3 <- bind_rows(all_temp, all_temp2)
+recorded_dates <- sort(unique(c(
+  all_data3$date[is.finite(all_data3$midday_mean_PAR)],
+  all_temp3$date[is.finite(all_temp3$mean_temp)]
+)))
+gap_start <- max(recorded_dates[year(recorded_dates) == 2022]) + 1
+gap_end <- min(recorded_dates[year(recorded_dates) == 2023]) - 1
+stopifnot(is.finite(as.numeric(gap_start)),
+          is.finite(as.numeric(gap_end)), gap_start < gap_end)
 
-all_data3_gapfixed <- all_data3 %>%
-  mutate(midday_mean_PAR = ifelse(date >= gap_start & date <= gap_end, NA, midday_mean_PAR))
+# No observations are masked. Group by year in the plots so that lines
+# do not connect the two separate monitoring periods.
+all_data3_gapfixed <- all_data3
 
 PAR <- ggplot(all_data3_gapfixed, aes(x = date, y = midday_mean_PAR,
-                             color = Location, linetype = Location)) +
+                             color = Location, linetype = Location,
+                             group = interaction(Location, year(date)))) +
   geom_line(size = 0.3) +
   # vertical lines to mark break
   geom_vline(xintercept = as.numeric(gap_start), linetype = "dashed", color = "gray") +
@@ -278,7 +302,7 @@ PAR <- ggplot(all_data3_gapfixed, aes(x = date, y = midday_mean_PAR,
   scale_x_break(c(gap_start, gap_end)) +   # axis break
   labs(#title = "Midday average PAR",
        x = "Date (MM/YY)",
-       y = "PAR (µmol/(s·m²))") +
+       y = expression(PAR~(mu*mol~m^{-2}~s^{-1}))) +
   theme_minimal(base_size = 10) +
   theme(
     axis.text.x = element_text(angle = 45, hjust = 1),
@@ -294,7 +318,8 @@ all_temp2
 all_temp3 <- bind_rows( all_temp, all_temp2)
 
 temp <- ggplot(all_temp3, aes(x = date, y = mean_temp,
-                             color = Location, linetype = Location)) +
+                             color = Location, linetype = Location,
+                             group = interaction(Location, year(date)))) +
   geom_line(size = 0.3) +
   # vertical lines to mark break
   geom_vline(xintercept = as.numeric(gap_start), linetype = "dashed", color = "gray") +
@@ -331,7 +356,7 @@ combined <- combined + plot_layout(widths = c(1.4, 0.6)) +
   theme(plot.margin = margin(10, 10, 10, 10))
 combined
 
-ggsave("~/haifa/cayman/P.astreoides_physiology/github3/5/combined_loggers_midday2.pdf", combined, width = 6, height = 4)
+ggsave("combined_loggers_midday2.pdf", combined, width = 6, height = 4)
 
 
 
@@ -355,7 +380,8 @@ fig_theme <- theme_minimal(base_size = 7) +
   )
 
 PAR <- ggplot(all_data3_gapfixed, aes(x = date, y = midday_mean_PAR,
-                                      color = Location, linetype = Location)) +
+                                      color = Location, linetype = Location,
+                                      group = interaction(Location, year(date)))) +
   geom_line(linewidth = 0.23) +
   geom_vline(xintercept = as.numeric(gap_start), linetype = "dashed", color = "gray") +
   geom_vline(xintercept = as.numeric(gap_end), linetype = "dashed", color = "gray") +
@@ -369,7 +395,7 @@ PAR <- ggplot(all_data3_gapfixed, aes(x = date, y = midday_mean_PAR,
   scale_x_break(c(gap_start, gap_end)) +
   labs(
     x = NULL,
-    y = "PAR (µmol/(s·m²))",
+    y = expression(PAR~(mu*mol~m^{-2}~s^{-1})),
     color = "Location",
     linetype = "Location"
   ) +
@@ -379,7 +405,8 @@ PAR <- ggplot(all_data3_gapfixed, aes(x = date, y = midday_mean_PAR,
   )
 
 temp <- ggplot(all_temp3, aes(x = date, y = mean_temp,
-                              color = Location, linetype = Location)) +
+                              color = Location, linetype = Location,
+                                      group = interaction(Location, year(date)))) +
   geom_line(linewidth = 0.23) +
   geom_vline(xintercept = as.numeric(gap_start), linetype = "dashed", color = "gray") +
   geom_vline(xintercept = as.numeric(gap_end), linetype = "dashed", color = "gray") +
@@ -410,7 +437,7 @@ combined <- combined +
 combined
 
 ggsave(
-  "/home/gospozha/haifa/cayman/manuscript/revision/figs/Fig_environment2.pdf",
+  "Fig_environment2.pdf",
   combined,
   width = 9,
   height = 7.5,
@@ -419,7 +446,7 @@ ggsave(
 )
 
 ggsave(
-  "/home/gospozha/haifa/cayman/manuscript/revision/figs/PAR_panel.pdf",
+  "PAR_panel.pdf",
   PAR,
   width = 9,
   height = 3.2,
@@ -428,20 +455,78 @@ ggsave(
 )
 
 ggsave(
-  "/home/gospozha/haifa/cayman/manuscript/revision/figs/temp_panel.pdf",
+  "temp_panel.pdf",
   temp,
   width = 9,
   height = 3.2,
   units = "cm",
   device = cairo_pdf
 )
-#### tables for daily average par ####
-all_temp3
-all_data3_gapfixed
+#### Tables S1 and S2: common observation dates during the experiment ####
+
+# Use the same dates at all four site-depth combinations, separately for
+# PAR and temperature. Restrict dates to the experimental period.
+experiment_start <- as.Date("2022-11-27")
+experiment_end <- as.Date("2023-07-09")
+expected_locations <- c("Coral City, 10m", "Coral City, 40m",
+                        "Martha’s Finyard, 10m", "Martha’s Finyard, 40m")
+
+common_logger_dates <- function(data, value_col) {
+  dat <- data %>%
+    ungroup() %>%
+    dplyr::filter(date >= experiment_start, date <= experiment_end,
+           Location %in% expected_locations,
+           is.finite(.data[[value_col]]))
+
+  # Each location should already contain one observation per day.
+  stopifnot(!anyDuplicated(dat[c("date", "Location")]))
+
+  # Retain only days for which all four locations have valid data.
+  common_dates <- dat %>%
+    group_by(date) %>%
+    summarise(n_locations = n_distinct(Location), .groups = "drop") %>%
+    dplyr::filter(n_locations == length(expected_locations)) %>%
+    dplyr::select(date)
+
+  if (nrow(common_dates) == 0L) {
+    stop(paste("No common dates for", value_col))
+  }
+  semi_join(dat, common_dates, by = "date")
+}
+
+# Print available dates before restricting to the common period.
+logger_coverage <- function(data, value_col) {
+  data %>%
+    ungroup() %>%
+    filter(is.finite(.data[[value_col]])) %>%
+    group_by(Location, year = year(date)) %>%
+    summarise(first_date = min(date), last_date = max(date),
+              n_days = n_distinct(date), .groups = "drop")
+}
+
+print(logger_coverage(all_data3, "midday_mean_PAR"))
+print(logger_coverage(all_temp3, "mean_temp"))
+
+par_common <- common_logger_dates(all_data3, "midday_mean_PAR")
+temp_common <- common_logger_dates(all_temp3, "mean_temp")
+
+# Exact dates and sample sizes for the revised manuscript.
+common_period <- function(data, variable) {
+  data %>%
+    summarise(variable = variable, first_date = min(date),
+              last_date = max(date), n_days = n_distinct(date),
+              n_missing_days = as.integer(max(date) - min(date)) + 1L - n_days)
+}
+common_periods <- bind_rows(common_period(par_common, "PAR"),
+                            common_period(temp_common, "Temperature"))
+print(common_periods)
+
+# Monthly ranges below are calculated only from matched observation days.
+# Exclude months with fewer than two matched days from range summaries.
 
 
 # PAR 
-par_summary <- all_data3_gapfixed %>%
+par_summary <- par_common %>%
   separate(Location, into = c("site", "depth"), sep = ", ") %>%
   mutate(depth = as.numeric(gsub("m", "", depth)),
          month = format(date, "%Y-%m")) %>%
@@ -462,7 +547,7 @@ par_summary <- all_data3_gapfixed %>%
   rename(max_PAR = max_PAR_val, min_PAR = min_PAR_val)
 
 # 2. Calculate monthly delta PAR
-par_monthly_delta <- all_data3_gapfixed %>%
+par_monthly_delta <- par_common %>%
   separate(Location, into = c("site", "depth"), sep = ", ") %>%
   mutate(
     depth = as.numeric(gsub("m", "", depth)),
@@ -470,6 +555,7 @@ par_monthly_delta <- all_data3_gapfixed %>%
     month = format(date, "%Y-%m")
   ) %>%
   group_by(site, depth, month) %>%
+  filter(n_distinct(date) >= 2L) %>%
   summarise(
     monthly_delta_PAR = max(midday_mean_PAR, na.rm = TRUE) - min(midday_mean_PAR, na.rm = TRUE),
     .groups = "drop"
@@ -486,9 +572,9 @@ par_monthly_delta <- all_data3_gapfixed %>%
 # 3. Join the two tables
 par_overall <- left_join(par_summary, par_monthly_delta, by = c("site", "depth"))
 
-write.csv2(par_overall, "~/haifa/cayman/P.astreoides_physiology/github3/5/par.midday.csv")
+write.csv2(par_overall, "par.midday_common.csv", row.names = FALSE)
 #  TEMPERATURE DATA 
-temp_summary <- all_temp3 %>%
+temp_summary <- temp_common %>%
   separate(Location, into = c("site", "depth"), sep = ", ") %>%
   mutate(depth = as.numeric(gsub("m", "", depth)),
          month = format(date, "%Y-%m")) %>%
@@ -506,13 +592,14 @@ temp_summary <- all_temp3 %>%
   )
 
 # 2. Calculate monthly delta temp
-temp_monthly_delta <- all_temp3 %>%
+temp_monthly_delta <- temp_common %>%
   separate(Location, into = c("site", "depth"), sep = ", ") %>%
   mutate(depth = as.numeric(gsub("m", "", depth)),
          date = as.Date(date),
          month = format(date, "%Y-%m")
   ) %>%
   group_by(site, depth, month) %>%
+  filter(n_distinct(date) >= 2L) %>%
   summarise(
     monthly_delta_temp = max(mean_temp, na.rm = TRUE) - min(mean_temp, na.rm = TRUE),
     .groups = "drop"
@@ -527,5 +614,110 @@ temp_monthly_delta <- all_temp3 %>%
   )
 
 temp_overall <- left_join(temp_summary, temp_monthly_delta, by = c("site", "depth"))
-write.csv2(temp_overall, "~/haifa/cayman/P.astreoides_physiology/github3/5/temp.csv")
+write.csv2(temp_overall, "temp_common.csv", row.names = FALSE)
 
+
+print(par_overall, n = Inf, width = Inf)
+print(temp_overall, n = Inf, width = Inf)
+write.csv2(common_periods, "logger_common_periods.csv", row.names = FALSE)
+
+par_overall2 <- par_overall %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2)))
+
+temp_overall2 <- temp_overall %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2)))
+write.csv2(temp_overall2, "temp_common.csv", row.names = FALSE)
+write.csv2(par_overall2, "par.midday_common.csv", row.names = FALSE)
+#### Statistical comparison of environmental conditions ####
+
+library(nlme)
+
+logger_contrasts <- list(
+  "MF vs CC at 10 m" = c(
+    "Martha’s Finyard, 10m", "Coral City, 10m"
+  ),
+  "MF vs CC at 40 m" = c(
+    "Martha’s Finyard, 40m", "Coral City, 40m"
+  ),
+  "10 m vs 40 m at CC" = c(
+    "Coral City, 10m", "Coral City, 40m"
+  ),
+  "10 m vs 40 m at MF" = c(
+    "Martha’s Finyard, 10m", "Martha’s Finyard, 40m"
+  )
+)
+
+test_logger_differences <- function(data, value_col) {
+  
+  wide <- data %>%
+    dplyr::select(date, Location, all_of(value_col)) %>%
+    pivot_wider(
+      names_from = Location,
+      values_from = all_of(value_col)
+    ) %>%
+    arrange(date) %>%
+    mutate(day = as.numeric(date - min(date)))
+  
+  results <- lapply(names(logger_contrasts), function(label) {
+    
+    groups <- logger_contrasts[[label]]
+    
+    dat <- wide %>%
+      mutate(
+        difference = .data[[groups[1]]] - .data[[groups[2]]]
+      )
+    
+    model <- gls(
+      difference ~ 1,
+      data = dat,
+      correlation = corAR1(form = ~ day),
+      method = "REML"
+    )
+    
+    stats <- summary(model)$tTable
+    
+    tibble(
+      comparison = label,
+      n_days = nrow(dat),
+      mean_difference = mean(dat$difference),
+      estimate = stats[1, "Value"],
+      SE = stats[1, "Std.Error"],
+      t_value = stats[1, "t-value"],
+      p_value = stats[1, "p-value"],
+      AR1 = as.numeric(
+        coef(model$modelStruct$corStruct,
+             unconstrained = FALSE)
+      )
+    )
+  })
+  
+  bind_rows(results) %>%
+    mutate(
+      p_adjusted = p.adjust(p_value, method = "holm")
+    )
+}
+
+# PAR
+par_stats <- test_logger_differences(
+  par_common, "midday_mean_PAR"
+)
+
+# Temperature
+temp_stats <- test_logger_differences(
+  temp_common, "mean_temp"
+)
+
+print(par_stats, width = Inf)
+print(temp_stats, width = Inf)
+
+write.csv2(
+  par_stats,
+  "PAR_statistics.csv",
+  row.names = FALSE
+)
+
+write.csv2(
+  temp_stats,
+  "Temperature_statistics.csv",
+  row.names = FALSE
+)
