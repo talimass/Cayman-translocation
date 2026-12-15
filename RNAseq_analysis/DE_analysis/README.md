@@ -3,3 +3,7 @@ Raw counts tables produced with STAR in [mapping.sh](https://github.com/talimass
 
 ### PCA-based analysis of transcriptomic shifts
 Transcriptomic shifts for seasonal and transplantational changes were assessed with [PCA.plasticity_seasonality.R](PCA.plasticity_seasonality.R) script. 
+
+### Sensitivity analysis on the inclusion of genet into model using limma-voom ####
+As DESeq2 does not model random effects, the potential influence of clonality was additionally assessed through a sensitivity analysis using limma-voom v3.68 comparing models with the same parameters as in DESeq2, with and without accounting for genet using the `duplicateCorrelation` function. 
+Scripts and results are available in the "sensitivity_limma" folder.
