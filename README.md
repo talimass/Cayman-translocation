@@ -1,4 +1,4 @@
-# Asymmetric Depth Acclimation and Plasticity Limit the Refugial Potential of Mesophotic Porites astreoides
+# Asymmetric Responses to Reciprocal Depth Transplantation in Porites astreoides
 ## Elizaveta Skalon, Gretchen Goodbody-Gringley, Hagai Nativ, Shai Einbinder, Isabela Vitienes, Paul Zaslansky, Alex Chequer, Tali Mass
 
 
