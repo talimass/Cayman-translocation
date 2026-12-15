@@ -1,0 +1,4 @@
+analysis,n_limma,n_genet,n_shared,only_limma,only_genet,retained_pct,jaccard_pct
+All DEGs,3813,3762,3608,205,154,94.6236559139785,90.95034030753718
+Biomineralization genes,7,7,7,0,0,100,100
+Pooled GO terms,39,40,31,8,9,79.48717948717949,64.58333333333333

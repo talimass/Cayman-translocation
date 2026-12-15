@@ -1,0 +1,9 @@
+contrast,direction,n_limma,n_genet,n_shared,only_limma,only_genet,retained_pct,jaccard_pct,status_limma,status_genet
+SvD,ALL,0,0,0,0,0,NA,NA,tested,tested
+SSvDD,ALL,0,0,0,0,0,NA,NA,no_DEGs,no_DEGs
+SvSS,ALL,0,0,0,0,0,NA,NA,no_DEGs,no_DEGs
+DvDD,ALL,0,0,0,0,0,NA,NA,no_DEGs,no_DEGs
+SSvSD,ALL,11,14,10,1,4,90.9090909090909,66.66666666666667,tested,tested
+SSvDS,ALL,15,12,8,7,4,53.333333333333336,42.10526315789474,tested,tested
+DSvDD,ALL,0,0,0,0,0,NA,NA,tested,tested
+SDvDD,ALL,13,14,13,0,1,100,92.85714285714286,tested,tested
